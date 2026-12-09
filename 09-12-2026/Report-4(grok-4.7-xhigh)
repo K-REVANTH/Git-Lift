@@ -1,0 +1,578 @@
+  The draft flags several unverified claims and a GitHub documentation conflict. I’ll check those primary sources first, then return one enhanced report with the gaps closed or explicitly marked.
+
+This is the single enhanced report. I cannot switch models. The revision closes the gaps the draft left open—GitHub’s Perforce path, `git-p4`, `p4-fusion`, EMU attribution, and the Git Connector—against primary documentation. Claims that still lack evidence stay marked **Requires Further Validation (RFV)**.
+
+# Perforce Helix Core → GHEC EMU Migration Feasibility Report
+
+**Status:** Final research spike. Research only. No implementation, proof of concept, or migration was performed.
+**Assessment date:** 2026-12-09
+**Product note:** Current Perforce documentation says Helix Core is now P4. The server, depots, and `p4` commands are the same product. This report uses both names. [Helix Core is now P4](https://help.perforce.com/helix-core/server-apps/p4sag/current/Content/P4SAG/working-with-git.html)
+
+**Classification:** **S** = documented for the stated scope. **C** = conditionally feasible. **U** = unsupported or no evidenced support. **RFV** = missing evidence named; not treated as confirmed.
+
+---
+
+## 1. Executive summary
+
+**Verdict: Conditionally feasible for a scoped, one-way migration of selected submitted source and history. Not feasible as a GitHub Enterprise Importer (GEI) migration, and not feasible as full Perforce fidelity.**
+
+GitHub’s migration-paths documentation is the official Perforce route, and it is a conversion route, not an importer route. The only Perforce-specific tooling named there is **`git-p4`, then the Git CLI**, with scope **source and history**. [Migration paths to GitHub](https://docs.github.com/en/migrations/overview/migration-paths-to-github) The GEI CLI supports Azure DevOps, GitHub, and GitLab as generally available sources, and Bitbucket Server/Data Center in public beta. Perforce is not a GEI source. [github/gh-gei](https://github.com/github/gh-gei)
+
+The prior draft treated a GEI-native Perforce path as an unresolved documentation conflict. That conflict is resolved as far as the retrieved text allows:
+
+- Do not plan a GEI metadata migration. Perforce is absent from the GEI CLI source list. [github/gh-gei](https://github.com/github/gh-gei)
+- Do plan a source-and-history conversion with `git-p4`, then `git push`, if the target is the GitHub.com side of GHEC. [Migration paths to GitHub](https://docs.github.com/en/migrations/overview/migration-paths-to-github)
+- The same page also contains the sentence “This path is not currently supported with our official tools. Please contact GitHub Expert Services.” The retrieved text does not bind that sentence to a single source/target cell. Confirm the live row for github.com versus GHE.com versus GitHub Enterprise Server before a delivery commitment. [Migration paths to GitHub](https://docs.github.com/en/migrations/overview/migration-paths-to-github)
+
+**What can move:** selected classic depot paths, submitted file content, and changelist history converted to Git commits, for layouts simple enough for the chosen converter.
+
+**What must not be promised:** Perforce protections, stream flow policy, shelves, pending changelists, jobs, reviews, workspaces, file-level integration records, every label as an equivalent tag, and automatic EMU profile attribution.
+
+**Largest confirmed risks:**
+
+1. On Enterprise Managed Users, users cannot add email addresses. Only a commit authored with the user’s primary identity-provider email can be associated with that managed account. The author map has to be applied before the baseline is published. [Reclaiming mannequins](https://docs.github.com/en/migrations/using-github-enterprise-importer/completing-your-migration-with-github-enterprise-importer/reclaiming-mannequins-for-github-enterprise-importer)
+2. `p4-fusion` discards binaries unless `--includeBinaries` is set, and a changelist that produces no commit can stall the next incremental run. [salesforce/p4-fusion](https://github.com/salesforce/p4-fusion) [sourcegraph/p4-fusion PR 52](https://github.com/sourcegraph/p4-fusion/pull/52)
+3. Perforce integrations are not Git merges. `p4-fusion` can also emit branch history whose commits do not contain the expected file changes. [salesforce/p4-fusion](https://github.com/salesforce/p4-fusion) [p4-fusion issue 106](https://github.com/salesforce/p4-fusion/issues/106)
+4. `p4-fusion` can issue more than 150,000 Perforce requests in seconds. It has no built-in rate limit. [salesforce/p4-fusion](https://github.com/salesforce/p4-fusion)
+5. A GitHub command-line push blocks files over 100 MB. GEI archive limits do not govern this path, but GitHub’s ordinary Git and LFS limits do. [Perforce to Git migration comparison](https://www.releaseteam.com/perforce-to-git-migration/)
+
+**Recommendation:** Approve a time-boxed validation spike on a representative depot. Use `git-p4` as the documented baseline and evaluate `p4-fusion` only as a speed alternative with explicit fidelity gates. Do not commit to a full-fidelity Perforce migration build.
+
+---
+
+## 2. Source SCM assessment
+
+| Aspect | Finding | Evidence | Confidence |
+|---|---|---|---|
+| Storage | A Helix Core / P4 server holds one or more depots. Content is a directory tree, not a set of Git repositories. | `git-p4` manual | High |
+| Branches | Perforce has no Git branch object. Logical branches are paths. `p4 branch` records mappings between paths. | [git-p4](https://git-scm.com/docs/git-p4) | High |
+| Streams | Stream specs and import mappings exist. `p4-fusion` can follow them, with documented breakage cases. | [p4-fusion README](https://github.com/salesforce/p4-fusion) | High for tool behavior; medium for every stream type |
+| Changelist | The submitted changelist is the atomic history unit. Converters turn selected changelists into commits. A changelist number is not a Git SHA. | [git-p4](https://git-scm.com/docs/git-p4), [p4-fusion](https://github.com/salesforce/p4-fusion) | High |
+| Labels | Not equivalent to Git tags. Import fails when no single imported commit matches the label. | [git-p4](https://www.kernel.org/pub/software/scm/git/docs/git-p4.html) | High that import is partial; RFV for exact customer labels |
+| Integrations | Integrate, copy, and move are file-level records. They do not map 1:1 onto a Git merge. | [p4-fusion README](https://github.com/salesforce/p4-fusion) | High |
+| Graph depot versus classic depot | The P4 Git Connector stores Git data in graph depots. Classic depot files are not stored there. | [Git Connector FAQ](https://portal.perforce.com/s/article/15318) | High |
+| Permissions | Classic protections and graph-depot permissions are different systems. Neither is a GitHub repository permission. | [Git Connector FAQ](https://portal.perforce.com/s/article/15318) | High for the separation; RFV for a full `p4 protect` field-by-field dump |
+| Identity | A submitted changelist records the submitting user. EMU attribution depends on the email written into the Git commit, not on the Perforce user name. | [EMU attribution](https://docs.github.com/en/migrations/using-github-enterprise-importer/completing-your-migration-with-github-enterprise-importer/reclaiming-mannequins-for-github-enterprise-importer) | High |
+
+---
+
+## 3. Feasibility by phase
+
+### A. Discovery
+
+**A1. How are repositories, depots, streams, and branches organized?**
+
+Perforce does not organize a migration source as “one repository equals one GitHub repository.” A server contains depots. Branches are directories, or stream specs with parent/child flow and import paths. `p4 branch` stores mappings between areas of the tree. [git-p4](https://git-scm.com/docs/git-p4)
+
+`p4-fusion` documents three relevant layouts: one depot path committed to a single branch; `--branch` subpaths under a common depot path; and `--streamMappings`, which follows a stream spec and can import paths from other depots. [p4-fusion README](https://github.com/salesforce/p4-fusion)
+
+**Status: S** for the model. **C** for discovering a customer’s actual graph, because visibility depends on the account used.
+
+**A2. What source information can be discovered?**
+
+For a conversion, the evidenced discovery surface is:
+
+- Depot path, submitted changelist number, description, and file actions, which both converters consume. [git-p4](https://git-scm.com/docs/git-p4) [p4-fusion](https://github.com/salesforce/p4-fusion)
+- Branch mappings, used by `git-p4` when branch detection is enabled. [git-p4](https://git-scm.com/docs/git-p4)
+- Stream spec mappings, used by `p4-fusion --streamMappings`. [p4-fusion README](https://github.com/salesforce/p4-fusion)
+- Labels associated with depot paths, queried by `git-p4`. [git-p4](https://www.kernel.org/pub/software/scm/git/docs/git-p4.html)
+- The current user’s classic protections, and separately graph-depot permissions if a graph depot exists. [Git Connector FAQ](https://portal.perforce.com/s/article/15318)
+
+A complete inventory also needs users, groups, file types, file sizes at historical revisions, shelves, pending changelists, jobs, and triggers. Those objects are part of Helix Core operations, but this pass did not re-fetch the command reference page for each one. **Status: C** for submitted history and path structure. **RFV** for a guaranteed full metadata inventory. Missing evidence: a discovery run under an approved account, plus the customer server’s command reference for `p4 protects`, `p4 users`, shelves, and jobs.
+
+Do not treat a successful command as complete visibility. `p4 protects` shows the protections that apply to the invoking user. Reading the whole protection table is an administrative operation. Record the account, every failed query, and every path the account cannot see.
+
+**A3. How can depots or streams map to GitHub repositories and branches?**
+
+There is no safe default of “one depot, one repository.”
+
+| Source shape | Reasonable target | Status |
+|---|---|---|
+| One project subtree with one line of history | One GitHub repository, one default branch | **C** |
+| Simple sibling branch directories under one common path | Git branches, if explicitly configured | **C**, and only for simple layouts |
+| Independent products or different read-access populations | Separate repositories | **C**; required when access differs |
+| Stream with `import` paths from other depots | A deliberate choice: follow the view, or import only the stream’s own files | **C**, with known data-loss cases |
+| Graph-depot Git repository | A Git remote migration, not a classic `git-p4` conversion | **RFV** until the customer inventory says this exists |
+
+`git-p4` can import several depot paths into one Git repository, and `--detect-branches` can turn subdirectories into branches. The manual says branch relationships are difficult to infer automatically and provides `git-p4.branchList` for explicit `source:destination` pairs. [git-p4](https://git-scm.com/docs/git-p4)
+
+`p4-fusion` branching mode “currently only supports very simple branch layouts,” of the form `//common/depot/path/branch-name`. Deeper paths must be listed before shallower ones, and a Git branch alias is required when a branch name contains `/`. Stream-mapping mode commits the mapped view onto one branch. Using it together with branching mode is untested. A cycle in the mapping graph breaks the mode. If a subdirectory moves between a parent stream and an import, files can disappear from Git history. [p4-fusion README](https://github.com/salesforce/p4-fusion)
+
+**Required artifact:** a reviewed mapping manifest with depot path, stream spec version, exclusions, target repository, target ref, history range, security boundary, and owner.
+
+**A4. What limits discovery of a large environment?**
+
+`p4-fusion` can generate more than 150,000 requests in a few seconds and will keep generating load up to the thread settings it is given. It has no rate limiter. The maintainers require monitoring so the Perforce server is not harmed. [p4-fusion README](https://github.com/salesforce/p4-fusion)
+
+`git-p4` shells out to `p4` and Git and imports sequentially. A 2022 Sourcegraph engineering post, written by the team that built `p4-fusion`, reported 16 days to convert one large mainline with `git-p4` and said the tool was not suitable above 1 GB. That 1 GB sentence was **not** in the current `git-p4` manual retrieved for this report. Treat it as a self-reported historical benchmark, not as a current official limit. [Sourcegraph, October 2022](https://sourcegraph.com/blog/git-vs-perforce-salesforce-scalability-and-performance)
+
+The current manual also does not say that `git-p4` is Python 2 only. Do not carry that claim forward.
+
+**Status: C.** Missing evidence for a product promise: changelist count, depot size, binary share, and a throttled timing run on the customer server.
+
+### B. User mapping
+
+**B1. How are users and historical contributors represented?**
+
+Each submitted changelist has a submitting user. Converters turn that identity into the Git commit author. A third-party mirror guide states that author email is taken from the Perforce user spec, with a mailmap used when those emails are missing or stale. [repowise Perforce guide](https://docs.repowise.dev/perforce) The exact field each converter reads was not re-tested here. **Status: C** for “a user identity exists on the changelist.” **RFV** for “this converter always reads user-spec Email.” Missing evidence: one converted commit compared with `p4 describe` and `p4 user -o` for the same user.
+
+Deleted or inactive users can still appear in old changelists. Current `p4 users` output is not a historical author inventory.
+
+**B2. How can Perforce users map to GHEC EMU?**
+
+Build a reviewed map:
+
+`Perforce user → user-spec email and full name → IdP primary email → EMU account → exception status`
+
+The controlling rule is GitHub’s, not the converter’s. For a managed user, the user cannot add email addresses to the GitHub account. Only commits authored by the primary email registered with the identity provider are associated with that managed account. [Reclaiming mannequins](https://docs.github.com/en/migrations/using-github-enterprise-importer/completing-your-migration-with-github-enterprise-importer/reclaiming-mannequins-for-github-enterprise-importer) [Troubleshooting missing contributions](https://docs.github.com/en/enterprise-cloud@latest/account-and-profile/how-tos/contribution-settings/troubleshooting-missing-contributions)
+
+A display-name match, a stale Perforce email, or a GitHub noreply address is not sufficient. Noreply addresses cannot be added to an account and cannot be reattributed. [Reclaiming mannequins](https://docs.github.com/en/migrations/using-github-enterprise-importer/completing-your-migration-with-github-enterprise-importer/reclaiming-mannequins-for-github-enterprise-importer)
+
+Neither the `git-p4` manual nor the `p4-fusion` README documents a Perforce-to-IdP remap flag. Remap has to be done with an external mailmap or an equivalent conversion-time rewrite, then validated. **Status: C**, if identity data is good and the rewrite is tested. **RFV** for a built-in converter flag. Missing evidence: a sample of converted commits whose author email equals the IdP primary email and whose GitHub account link is visible on the target enterprise.
+
+**B3. Can historical authorship and contribution information be preserved?**
+
+Two different outcomes must stay separate.
+
+1. **Git author fields.** The converter can store a name, email, and date in the commit if it is configured to do so. This preserves the historical record inside Git. **Status: C.**
+2. **GitHub account link and contribution graph.** Account association requires the IdP primary email. [Reclaiming mannequins](https://docs.github.com/en/migrations/using-github-enterprise-importer/completing-your-migration-with-github-enterprise-importer/reclaiming-mannequins-for-github-enterprise-importer) The contribution graph additionally counts only commits on the default branch or `gh-pages`, and it can take up to 24 hours to refresh. [Troubleshooting missing contributions](https://docs.github.com/en/enterprise-cloud@latest/account-and-profile/how-tos/contribution-settings/troubleshooting-missing-contributions)
+
+Mannequins do not close this gap. After a GEI or Enterprise Live Migration, mannequins receive repository activity **except Git commits**. Commit authorship is not associated with mannequins and cannot be fixed by reclaiming them. [Mannequins and user activity](https://docs.github.com/en/enterprise-cloud@latest/migrations/overview/mannequins-and-user-activity) Perforce also has no issues, pull-request comments, or equivalent GEI metadata for mannequins to hold. Mannequins are **not applicable** to a `git-p4` or `p4-fusion` push.
+
+Changing the author email after the repository has been published rewrites commit SHAs. Do the identity transform before the first push that anyone else will fetch.
+
+**B4. What happens to unmapped, inactive, or deleted users?**
+
+The Git commit remains. If its author email is not the IdP primary email of a managed user, GitHub will not associate it with an EMU account, and that user cannot fix it by adding the old address. [Reclaiming mannequins](https://docs.github.com/en/migrations/using-github-enterprise-importer/completing-your-migration-with-github-enterprise-importer/reclaiming-mannequins-for-github-enterprise-importer) [Troubleshooting missing contributions](https://docs.github.com/en/enterprise-cloud@latest/account-and-profile/how-tos/contribution-settings/troubleshooting-missing-contributions)
+
+This is documented behavior, not an unknown. The open item is a Product Owner policy:
+
+- Keep the historical name and email, and accept that the commit is unlinked on GitHub.
+- Or rewrite the author to an approved archive identity, and accept that the person is no longer the Git author.
+
+Do not attribute unknown work to the migration operator. Keep the original Perforce user id in the migration manifest either way. **Status: C** for retaining history. **U** for guaranteed EMU attribution of unmapped users.
+
+### C. Initial migration
+
+**C1. What approaches exist?**
+
+| Approach | What it actually does | Status |
+|---|---|---|
+| `git-p4 clone` or `sync`, then `git push` | Imports a depot path. Without `@all`, the head revision only. With `@all`, one commit per submitted change in that path. This is the tooling GitHub names for Perforce source and history. | **C**. [git-p4](https://git-scm.com/docs/git-p4) [Migration paths](https://docs.github.com/en/migrations/overview/migration-paths-to-github) |
+| `p4-fusion`, then `git push` | Fast C++ converter. Bare repo. One commit sequence per selected changelist, with branch mode for simple layouts. Not named by GitHub as the migration path. | **C**, after fidelity tests. [p4-fusion](https://github.com/salesforce/p4-fusion) |
+| GEI (`gh gei`, `ado2gh`, `bbs2gh`, `gl2gh`) | Importer for Azure DevOps, GitHub, GitLab, and Bitbucket beta. | **U** for Perforce. [github/gh-gei](https://github.com/github/gh-gei) |
+| GitHub Importer | Imports a Git repository from a reachable Git URL. It is not a Perforce client. | **U** for a classic depot |
+| P4 Git Connector | Serves Git repositories stored in a graph depot, and can mirror Git hosts into Perforce. Classic files are not copied into the graph depot. | **U** as a classic-depot exporter. **RFV** only if the source is already a graph depot. [Git Connector FAQ](https://portal.perforce.com/s/article/15318) |
+| Git Fusion | Legacy Git server layer. Perforce documents a move from Git Fusion to Git Connector, not a move from classic Helix Core to GitHub. Current admin docs point to Git Connector. | **U** as the recommended path. [Git Fusion to Git Connector](https://portal.perforce.com/s/article/15211) [P4 Server admin](https://help.perforce.com/helix-core/server-apps/p4sag/current/Content/P4SAG/working-with-git.html) |
+| GitHub Expert Services | The migration-paths page says some paths need expert-led migrations, and large importer archives may need Expert Services. A Perforce-specific packaged offer was not confirmed. | **RFV**. [Migration paths](https://docs.github.com/en/migrations/overview/migration-paths-to-github) |
+
+`git-p4 submit` can send Git commits back to Perforce, but that is a bridge feature, not the migration. It needs a separate Perforce client. It is out of the recommended one-way scope. [git-p4](https://git-scm.com/docs/git-p4)
+
+**C2. Can complete changelist history, branches, labels, and file revisions be preserved?**
+
+| Artifact | Status | Basis |
+|---|---|---|
+| Submitted changelist history for one selected path | **C** | `//depot/path@all` imports one commit per change. A clone without `@all` imports only the head. [git-p4](https://git-scm.com/docs/git-p4) |
+| Changelist number | **C** as metadata, **U** as Git identity | `git-p4` records the Perforce change number in the imported commit and uses it to resume. [git-p4 design notes](https://github.com/dtrott/git-p4) `p4-fusion` resumes from the last committed changelist marker. [PR 52](https://github.com/sourcegraph/p4-fusion/pull/52) A `refs/cl/<number>` namespace was **not** confirmed in the upstream README. |
+| File content at selected revisions | **C** | `git-p4` retrieves file contents directly and does not need a client view for the import itself. [git-p4 design notes](https://github.com/dtrott/git-p4) `p4-fusion` ships `validate-migration.sh`, which compares each generated commit’s tree with the Perforce depot at that changelist. [p4-fusion](https://github.com/salesforce/p4-fusion) |
+| Every historical revision, including purged or obliterated files | **U** as a blanket guarantee | If the server no longer has the bytes, no converter can invent them. Confirm retention on the customer server. |
+| Branches | **C** for simple path layouts; **RFV** for real stream graphs | Automatic inference is documented as difficult. [git-p4](https://git-scm.com/docs/git-p4) `p4-fusion` supports only simple branch directories and has a reported “ghost commit” failure. [p4-fusion](https://github.com/salesforce/p4-fusion) [issue 106](https://github.com/salesforce/p4-fusion/issues/106) |
+| Integrations as merge commits | **Partial / RFV** | `p4-fusion` can add a second parent for an integrate, move, or copy from another listed branch. A changelist that integrates from several branches is split into several commits. The README warns this is not 1:1 and can make later merges miss files. `--noMerge` avoids that class of error by not synthesizing merge commits. [p4-fusion](https://github.com/salesforce/p4-fusion) |
+| Labels as tags | **Partial / RFV** | `git-p4 --import-labels` exists. `--detect-labels` is deprecated and only sees labels tied to newly imported changelists. Unimportable labels are recorded in `git-p4.ignoredP4Labels`. The default import regex is `[a-zA-Z0-9_\-.]+$`. [git-p4](https://www.kernel.org/pub/software/scm/git/docs/git-p4.html) Upstream `p4-fusion` README does not document label import. |
+| Binary revisions | **C** only with an explicit policy | Discarded by `p4-fusion` unless `--includeBinaries` is set. [p4-fusion](https://github.com/salesforce/p4-fusion) |
+
+**C3. How is Perforce-specific metadata represented in GitHub?**
+
+| Perforce object | GitHub representation | Faithful? |
+|---|---|---|
+| File bytes | Git blob, or Git LFS object if a large-file rule matches | Conditional on size, type, and tool flags |
+| Changelist | One or more commits, plus a change-number marker in the commit message or tool log | Transformed |
+| Description, user, date | Commit message, author, author date | Conditional on identity transform |
+| Simple branch path | Git ref | Conditional on mapping |
+| Stream view and flow rules | No native object | Not preserved. Archive the spec. |
+| Integration record | A synthesized merge parent, or a manifest row | Partial, and sometimes misleading |
+| Label | Annotated tag only when a matching commit exists | Partial |
+| Classic protections | No native object | Must be redesigned |
+| Shelf, pending changelist, job, review, client spec | No native object | Not in the submitted-history path |
+
+`git-p4` can consult a client spec when `--use-client-spec` is set. That changes which files are included. It does not turn the client spec into a GitHub object. [git-p4](https://git-scm.com/docs/git-p4)
+
+**C4. What limits apply to large repositories, binaries, and LFS?**
+
+Apply the limits of a normal Git push. Do not apply GEI archive limits to this design. GEI is not the transport.
+
+| Limit | Applies to this path? | Evidence |
+|---|---|---|
+| Command-line push blocks a file over 100 MB | Yes, for ordinary Git blobs | Secondary summary of GitHub’s published push behavior. Confirm the current primary page before implementation. [Perforce to Git comparison](https://www.releaseteam.com/perforce-to-git-migration/) |
+| GitHub recommends repositories stay under 1 GB and strongly under 5 GB | Yes, as platform guidance, not as a converter limit | Same secondary summary. [Perforce to Git comparison](https://www.releaseteam.com/perforce-to-git-migration/) |
+| Importer archive guidance above 40 GB, and Expert Services for Enterprise Cloud Importer | No, unless someone later wraps the result in GEI | The 40 GB note sits with importer paths, not with `git-p4`. [Migration paths](https://docs.github.com/en/migrations/overview/migration-paths-to-github) |
+| `git-p4` Git LFS mode | Yes, if configured | `git-p4.largeFileSystem GitLFS`, plus extension and size thresholds. Large-file mode does **not** support `git p4 submit`. [git-p4](https://git-scm.com/docs/git-p4) |
+| `p4-fusion` LFS | No evidenced support | README documents include-or-discard for binaries, not LFS pointers. [p4-fusion](https://github.com/salesforce/p4-fusion) |
+| Enterprise Cloud per-file LFS maximum | Yes, after an LFS conversion | The exact current byte cap was not re-fetched in this pass. Historically it is a plan-specific cap, with Enterprise Cloud documented at 5 GB. **RFV** for the number on this tenant. |
+
+Two LFS designs are possible. Configure `git-p4` large-file rules before the first import, or convert history afterward with `git lfs migrate`. The second rewrites every affected SHA. Either choice must be frozen before the delta baseline is published. A practitioner write-up shows the post-conversion `git lfs migrate import` sequence; it is not GitHub’s Perforce procedure. [Anchorpoint, February 2026](https://www.anchorpoint.app/blog/migrate-from-perforce-to-git-using-git-p4)
+
+Scan historical revisions, not only the branch tip. A file that is small at head can be over the limit in an older changelist, and GitHub checks the history being pushed.
+
+**C5. Which assets cannot be migrated or require transformation?**
+
+**No evidenced automatic migration:** classic protections, graph-depot permission grants, client workspaces, stream flow policy, branch specs as live policy, pending changelists, shelves, jobs, reviews, exclusive locks, and triggers.
+
+**Transformed or partial:** changelist identity, labels, integrations, stream import views, executable and keyword file types, and paths selected by a client spec.
+
+**Excluded unless a flag or rule says otherwise:** binary files in default `p4-fusion`. [p4-fusion](https://github.com/salesforce/p4-fusion) `.git` directories found inside Perforce history are not handled by `p4-fusion`. [p4-fusion](https://github.com/salesforce/p4-fusion)
+
+**Must be recreated on GitHub:** repository visibility, team access, rulesets, branch protection, secrets, and Actions configuration. GEI’s own documentation says it does not migrate user access even for sources it supports. [Reclaiming mannequins](https://docs.github.com/en/migrations/using-github-enterprise-importer/completing-your-migration-with-github-enterprise-importer/reclaiming-mannequins-for-github-enterprise-importer) A Perforce conversion has no access payload at all.
+
+EMU enterprises do not get public repositories through the GEI visibility flag documented for GitHub-to-GitHub migrations. [GHES to GHEC migration](https://docs.github.com/en/migrations/using-github-enterprise-importer/migrating-between-github-products/migrating-repositories-from-github-enterprise-server-to-github-enterprise-cloud) Confirm the target enterprise’s visibility policy. Do not plan a public cutover repository.
+
+### D. Delta migration
+
+**D1. Can changes made after the initial migration be identified and migrated?**
+
+Yes, for a one-way append, with conditions.
+
+- `git p4 sync` imports new submitted changes into the existing `p4` remote refs. If several branches exist, sync uses branch detection unless a single branch is forced. [git-p4](https://git-scm.com/docs/git-p4)
+- `p4-fusion` writes a bare repository. Running it again on the same output detects the last committed changelist and continues from there. [p4-fusion](https://github.com/salesforce/p4-fusion)
+
+**Status: C** for linear submitted history on an unchanged path. **RFV** for production completeness. Missing evidence:
+
+- The pinned tool’s exact resume query. Older `git-p4` design notes say sync continues from the change number stored on the last imported commit by asking Perforce for changes from that number through head. [git-p4 design notes](https://github.com/dtrott/git-p4) A lower-numbered changelist that was pending during the baseline and submitted later can fall behind that watermark. This must be tested. It is not yet a measured bug on the Git version GitLift would pin.
+- Branch-mode re-runs. `p4-fusion` documents incremental continuation, but not a proven multi-branch recovery matrix.
+- Stream-spec edits between runs. A view change is not a file change.
+
+GEI cannot fill this gap. Even on sources GEI supports, GitHub’s importer model is not a Perforce delta engine, and Perforce is not a GEI source. [github/gh-gei](https://github.com/github/gh-gei)
+
+**D2. How are added, modified, deleted, and renamed files accounted for?**
+
+Compare Perforce file actions on each submitted changelist with the Git tree of the corresponding commit. `p4-fusion`’s validator does the tree comparison for the commits it actually wrote. [p4-fusion](https://github.com/salesforce/p4-fusion)
+
+A Perforce move is not stored as a first-class Git rename. Git may display a rename later by content similarity. That display is not proof that the Perforce move record was preserved. In `p4-fusion` branch mode, move, integrate, and copy can instead become merge parents, which is a different transformation and can be wrong. [p4-fusion](https://github.com/salesforce/p4-fusion)
+
+A changelist whose files are all discarded, because they are binary and `--includeBinaries` is false, or because they sit outside every `--branch`, produces no commit. [sourcegraph/p4-fusion PR 52](https://github.com/sourcegraph/p4-fusion/pull/52) The delta report must count skipped changelists, not only created commits.
+
+**Status: C**, after an action-reconciliation test on a rename-heavy sample.
+
+**D3. Can later changes keep original history and contributor information?**
+
+The same author and change-number rules used for the initial import apply to a later sync, provided the configuration is unchanged. `git-p4` sync creates new commits on the p4 refs rather than rebuilding the old ones. [git-p4](https://git-scm.com/docs/git-p4) `p4-fusion` continues from the last committed changelist rather than rewriting the bare repo from zero. [p4-fusion](https://github.com/salesforce/p4-fusion)
+
+**Status: C.** Missing evidence: a two-run test that proves author name, author email, author date, and change-number marker survive the second run without SHA changes to already imported commits.
+
+**D4. What are the duplicate, conflict, and repeat-delta risks?**
+
+| Risk | Why it is real | Control |
+|---|---|---|
+| Repeated processing of the same changelist | If a batch writes no commit, `p4-fusion` can resume from the same HEAD marker forever. A fork fixes this by continuing to the next batch. The fix is not evidenced in upstream `salesforce/p4-fusion`. | Pin a tested version. Alert when a run writes no commits. [PR 52](https://github.com/sourcegraph/p4-fusion/pull/52) |
+| Missed late submit | Resume from “highest changelist number seen” can skip an older number submitted after the baseline. | Test pending-then-submit. Do not treat a numeric watermark as proof of completeness. |
+| Divergent target | Developers pushing to GitHub during delta make the next import a non-fast-forward. | Single writer. Perforce remains the system of record until cutover approval. |
+| SHA break | Rebuilding the mirror, changing the author map, or changing LFS rules creates new commit ids. Tools that stored the old SHA then fail. | Keep the mirror append-only. [repowise](https://docs.repowise.dev/perforce) |
+| Misleading branch history | `p4-fusion` can show a commit on a branch whose file changes are not in that branch’s tree. Reported July 2026. | Block branch mode until this case is tested. [issue 106](https://github.com/salesforce/p4-fusion/issues/106) |
+| Silent binary exclusion | Default `p4-fusion` behavior applies on every delta, not only the first run. | Fail the run if the binary policy is not explicit. [p4-fusion](https://github.com/salesforce/p4-fusion) |
+| Server harm | Unthrottled conversion load. | Cap threads, schedule the run, and monitor `p4d`. [p4-fusion](https://github.com/salesforce/p4-fusion) |
+
+Bidirectional parallel running is **not recommended**. `git-p4` can submit back only when LFS mode is off, and it still requires a separate client and conflict handling. [git-p4](https://git-scm.com/docs/git-p4) `p4-fusion` is a converter, not a two-way bridge.
+
+### E. Migration validation
+
+**E1. How can source and target be compared?**
+
+No GitHub-published Perforce validation procedure exists, because GitHub’s documented path is a conversion plus a Git push, not an importer with a migration log.
+
+The strongest tool-side check retrieved is `p4-fusion`’s `validate-migration.sh`. It walks generated commits and checks that the file state matches the Perforce depot at the corresponding changelist. [p4-fusion](https://github.com/salesforce/p4-fusion) That script does not, by itself, prove labels, permissions, author links, LFS upload, or files the converter skipped.
+
+Minimum comparison for a GitLift run:
+
+1. Freeze a source boundary and record the depot path, client view, and exclusions.
+2. Count submitted changelists in scope against commits created, plus changelists intentionally skipped.
+3. Hash file contents at selected changelists, including a head comparison. For LFS, hash the object fetched from GitHub, not the local pointer and not the local LFS cache.
+4. Reconcile branch refs and label/tag outcomes against the mapping manifest.
+5. Compare author email with the approved identity map.
+
+**Status: C** if GitLift builds this evidence pack. **RFV** for an off-the-shelf official procedure.
+
+**E2. Can revisions, branches, history, and contributors be validated?**
+
+- Revisions and trees: yes, by changelist-to-commit comparison, using the p4-fusion script where that tool is used, or an equivalent manifest for `git-p4`. [p4-fusion](https://github.com/salesforce/p4-fusion)
+- History identity: yes, by checking the change-number marker. A matching tip tree does not prove history.
+- Branches: only against an approved mapping. Automatic detection is not self-validating. [git-p4](https://git-scm.com/docs/git-p4)
+- Contributors: compare commit author email with the IdP map, then check account association on the EMU enterprise. Contribution-graph presence is a separate, delayed, default-branch-only check. [Troubleshooting missing contributions](https://docs.github.com/en/enterprise-cloud@latest/account-and-profile/how-tos/contribution-settings/troubleshooting-missing-contributions)
+
+**Status: C** for content and author fields. **RFV** for merge ancestry until a known integrate sample is compared by hand.
+
+**E3. How are expected transformation differences identified?**
+
+Write the accepted-difference register before the run. A difference is expected only if it is on that register. The evidenced expected differences are:
+
+- Head-only import when `@all` was not requested. [git-p4](https://git-scm.com/docs/git-p4)
+- Binaries absent when `p4-fusion` is run without `--includeBinaries`. [p4-fusion](https://github.com/salesforce/p4-fusion)
+- No commit for a changelist whose files were all filtered. [PR 52](https://github.com/sourcegraph/p4-fusion/pull/52)
+- Labels skipped and recorded as ignored. [git-p4](https://www.kernel.org/pub/software/scm/git/docs/git-p4.html)
+- Synthesized merges that do not reproduce file-level integrations, or linear history when `--noMerge` is set. [p4-fusion](https://github.com/salesforce/p4-fusion)
+- Author email rewritten to the IdP primary email.
+- `.git` paths in Perforce history omitted by `p4-fusion`. [p4-fusion](https://github.com/salesforce/p4-fusion)
+- A zero-content root commit when `p4-fusion` branch mode is used. [p4-fusion](https://github.com/salesforce/p4-fusion)
+
+**E4. What evidence separates success, accepted difference, and failure?**
+
+| Outcome | Evidence required |
+|---|---|
+| Success | Approved scope; extraction log; changelist ledger with no unexplained gap; tree or hash comparison for the agreed sample; identity report; LFS objects retrievable from the target; target SHA recorded |
+| Accepted difference | Named source object, target SHA if any, reason, impact, owner, and written approval, matching the register in E3 |
+| Failure | Missing in-scope bytes, unexplained hash mismatch, unapproved skipped changelist, author email outside the map, LFS pointer without an object, or a ghost commit whose tree lacks the listed file change |
+
+GEI’s SUCCEEDED/FAILED migration log does not exist for this path. [github/gh-gei](https://github.com/github/gh-gei) GitLift has to produce its own evidence pack.
+
+### F. Cutover
+
+**F1. What prerequisites must be satisfied?**
+
+- The target enterprise is confirmed as GHEC EMU, and the host is confirmed as github.com or GHE.com. The live migration-paths row for that host is recorded. [Migration paths](https://docs.github.com/en/migrations/overview/migration-paths-to-github)
+- EMU accounts exist for mapped users. A mannequin cannot be reclaimed by someone who is not already an organization member, and that mechanism does not apply to these Git commits anyway. [Reclaiming mannequins](https://docs.github.com/en/migrations/using-github-enterprise-importer/completing-your-migration-with-github-enterprise-importer/reclaiming-mannequins-for-github-enterprise-importer)
+- The IdP email map is approved.
+- Repository visibility, teams, and access are designed. They will not arrive from Perforce.
+- Rulesets are reviewed before the first push. A rule that rejects unsigned commits or unexpected authors will fail the import. This is a target configuration check, not a Perforce feature.
+- Size and LFS capacity are confirmed against the historical inventory.
+- The conversion configuration is version-pinned. The staging repository and its p4 refs, or the `p4-fusion` bare repo, are backed up.
+- Build and deploy pipelines have been pointed at the migrated result in a trial repository.
+- Rollback and retention owners have signed.
+
+**Status: C.** These are gates, not tool outputs.
+
+**F2. How are final source changes accounted for?**
+
+Use a write freeze, not a dual-write.
+
+1. Stop human and service submits to the in-scope paths.
+2. Submit, export, or explicitly defer every pending changelist and shelf.
+3. Wait until in-flight submits are visible as submitted.
+4. Record the final boundary from a fresh `p4 changes` inventory, not from the converter’s previous watermark alone.
+5. Run the final delta.
+6. Reconcile the ledger, refs, labels, authors, and LFS objects.
+7. Approve cutover.
+8. Only then allow normal GitHub writes.
+
+`git p4 sync` and a `p4-fusion` re-run are the documented final-copy mechanisms. [git-p4](https://git-scm.com/docs/git-p4) [p4-fusion](https://github.com/salesforce/p4-fusion) The freeze lever itself—protection-table change, trigger, or administrative process—was not tested. **Status: C** for the delta step. **RFV** for the customer’s freeze mechanism.
+
+**F3. What repository, access, and governance checks are required?**
+
+- Repository exists in the correct organization, with the approved visibility. EMU public visibility must be checked rather than assumed. [GHES to GHEC migration](https://docs.github.com/en/migrations/using-github-enterprise-importer/migrating-between-github-products/migrating-repositories-from-github-enterprise-server-to-github-enterprise-cloud)
+- Default branch matches the mapped mainline.
+- Team and user access has been granted. There is no migrated access list to compare. [Reclaiming mannequins](https://docs.github.com/en/migrations/using-github-enterprise-importer/completing-your-migration-with-github-enterprise-importer/reclaiming-mannequins-for-github-enterprise-importer)
+- If two Perforce paths have different readers, they must not land in one GitHub repository. GitHub cannot reproduce path-level `p4 protect` grants inside one repo. Graph-depot permissions are a third model and also do not transfer. [Git Connector FAQ](https://portal.perforce.com/s/article/15318)
+- Required reviewers, rulesets, secret scanning, and Actions secrets are set.
+- A clean clone from GitHub, including LFS smudge, succeeds for a user who did not run the conversion.
+
+**F4. What risks and recovery considerations apply before Perforce is retired?**
+
+Keep Perforce readable, and keep a restorable backup, until legal, security, and engineering owners accept the gaps in the evidence pack. The converted mirror must stay append-only. Rebuilding it changes SHAs. [repowise](https://docs.repowise.dev/perforce)
+
+Rollback has two meanings:
+
+- Before GitHub is opened for writes, stop the cutover and keep using Perforce. The source has not moved.
+- After GitHub has new commits, reopening Perforce and discarding GitHub work is not a rollback. Freeze both sides and reconcile under a separate plan.
+
+`git p4 submit` is not a recovery path for an LFS-mode repository. Large-file mode cannot submit back to Perforce. [git-p4](https://git-scm.com/docs/git-p4)
+
+### G. Overall feasibility
+
+**G1. What approaches are available?**
+
+The available approaches are `git-p4` plus Git push, `p4-fusion` plus Git push, a manual snapshot with no history, and a separate Git-to-Git migration only when the source is already a graph-depot repository. GEI, GitHub Importer, Git Fusion, and the Git Connector are not classic-depot migration paths. [Migration paths](https://docs.github.com/en/migrations/overview/migration-paths-to-github) [github/gh-gei](https://github.com/github/gh-gei) [Git Connector FAQ](https://portal.perforce.com/s/article/15318)
+
+**G2. Which capabilities are feasible, conditional, unsupported, or unverified?**
+
+| Capability | Class | Why |
+|---|---|---|
+| Discover depot paths and submitted changes, given access | **C** | Converter inputs are documented; full admin inventory is not proven |
+| Head snapshot of a selected path | **C** | Default `git p4 clone` behavior. [git-p4](https://git-scm.com/docs/git-p4) |
+| Submitted text history for a selected path | **C** | `@all` is documented. [git-p4](https://git-scm.com/docs/git-p4) |
+| Changelist number retained on the commit | **C** | Resume marker is documented. [git-p4 design notes](https://github.com/dtrott/git-p4) [PR 52](https://github.com/sourcegraph/p4-fusion/pull/52) |
+| One-way delta | **C** for linear paths; **RFV** for late submits and branch mode | [git-p4](https://git-scm.com/docs/git-p4) [p4-fusion](https://github.com/salesforce/p4-fusion) |
+| Simple branch mapping | **C** | Explicit configuration required. [git-p4](https://git-scm.com/docs/git-p4) |
+| Complex streams and cyclic imports | **RFV**, and known to break `p4-fusion` stream mode | [p4-fusion](https://github.com/salesforce/p4-fusion) |
+| Integrations as true Git merges | **U** as a fidelity guarantee; **C** only as a lossy option | [p4-fusion](https://github.com/salesforce/p4-fusion) [issue 106](https://github.com/salesforce/p4-fusion/issues/106) |
+| Labels as equivalent tags | **U** as a blanket guarantee; **C** for labels that resolve to one imported commit | [git-p4](https://www.kernel.org/pub/software/scm/git/docs/git-p4.html) |
+| Binaries | **C** | Flag, size, and LFS policy required. [p4-fusion](https://github.com/salesforce/p4-fusion) |
+| Git LFS during `git-p4` import | **C**, import-only | Submit-back is unsupported in that mode. [git-p4](https://git-scm.com/docs/git-p4) |
+| Git LFS in `p4-fusion` | **RFV** | No LFS option in the upstream README. [p4-fusion](https://github.com/salesforce/p4-fusion) |
+| EMU account attribution | **C** | Only IdP primary email. [Reclaiming mannequins](https://docs.github.com/en/migrations/using-github-enterprise-importer/completing-your-migration-with-github-enterprise-importer/reclaiming-mannequins-for-github-enterprise-importer) |
+| Mannequin reattribution of commits | **U** | Commits are outside mannequins. [Mannequins](https://docs.github.com/en/enterprise-cloud@latest/migrations/overview/mannequins-and-user-activity) |
+| Permission migration | **U** | No importer exists; models differ. [Git Connector FAQ](https://portal.perforce.com/s/article/15318) |
+| Shelves, jobs, reviews, workspaces | **U** for automatic migration | No converter evidence |
+| GEI-native Perforce import | **U** | [github/gh-gei](https://github.com/github/gh-gei) |
+| Production-scale runtime | **RFV** | No customer benchmark. Published speed claims are self-reported. [Sourcegraph](https://sourcegraph.com/blog/git-vs-perforce-salesforce-scalability-and-performance) |
+| Perforce to GHE.com with official tooling | **RFV** | Live table cell not bound in the retrieved text. [Migration paths](https://docs.github.com/en/migrations/overview/migration-paths-to-github) |
+| Two-way sync | **U** for the recommended scope | LFS mode cannot submit; conflict behavior is unproven. [git-p4](https://git-scm.com/docs/git-p4) |
+
+**G3. What Perforce-specific gaps must GitLift address?**
+
+These are candidate gaps. The current GitLift feature inventory was not part of this spike.
+
+- Perforce connection, ticket or LDAP authentication, and a least-privilege read account.
+- Discovery that records invisible paths instead of treating them as empty.
+- A mapping manifest for depot, stream, branch, and security boundary.
+- A pinned converter runner, with durable state and backups.
+- An external author rewrite to IdP primary email, plus an exception report.
+- Explicit binary and LFS policy, historical size scan, and target retrieval check.
+- Changelist ledger, skipped-changelist report, and tree comparison.
+- Label and integration exception reports.
+- A freeze, final-inventory, and cutover checklist.
+- An archive plan for protections, shelves, jobs, reviews, and stream specs.
+
+**G4. What dependencies and risks affect completeness?**
+
+- Perforce read access and server capacity. [p4-fusion](https://github.com/salesforce/p4-fusion)
+- IdP primary-email quality. [Troubleshooting missing contributions](https://docs.github.com/en/enterprise-cloud@latest/account-and-profile/how-tos/contribution-settings/troubleshooting-missing-contributions)
+- Converter version. `p4-fusion` had a ghost-commit report in July 2026 and a resume stall described by a fork. [issue 106](https://github.com/salesforce/p4-fusion/issues/106) [PR 52](https://github.com/sourcegraph/p4-fusion/pull/52) Release cadence was not re-verified.
+- Build dependencies for `p4-fusion`: Helix Core C++ API and OpenSSL. Exact minimum versions must be taken from the pinned release’s README. They were not re-verified in this pass.
+- Target host and push limits. [Migration paths](https://docs.github.com/en/migrations/overview/migration-paths-to-github)
+- History that has been purged or obliterated on the server.
+- A security boundary that is finer than a GitHub repository.
+
+**G5. Recommended approach and proposed scope**
+
+See section 7. The decision this spike supports is to fund a validation spike, not to start a full-fidelity build.
+
+---
+
+## 4. Metadata preservation and transformation
+
+| Source metadata | Target | Preservation | Source |
+|---|---|---|---|
+| Submitted file bytes | Blob or LFS object | Conditional | [git-p4](https://git-scm.com/docs/git-p4), [p4-fusion](https://github.com/salesforce/p4-fusion) |
+| Changelist number | Commit-message marker; tool log | Preserved as metadata, not as SHA | [git-p4 design notes](https://github.com/dtrott/git-p4), [PR 52](https://github.com/sourcegraph/p4-fusion/pull/52) |
+| Description | Commit message | Expected; exact format must be tested | [git-p4](https://git-scm.com/docs/git-p4) |
+| Submitter | Commit author | Conditional on IdP email | [Reclaiming mannequins](https://docs.github.com/en/migrations/using-github-enterprise-importer/completing-your-migration-with-github-enterprise-importer/reclaiming-mannequins-for-github-enterprise-importer) |
+| Depot path | Repository plus branch | Conditional on the manifest | [git-p4](https://git-scm.com/docs/git-p4) |
+| Stream spec | Nothing native | Archive only, unless a tested mapping is approved | [p4-fusion](https://github.com/salesforce/p4-fusion) |
+| Integration | Optional synthetic merge | Partial and sometimes wrong | [p4-fusion](https://github.com/salesforce/p4-fusion), [issue 106](https://github.com/salesforce/p4-fusion/issues/106) |
+| Label | Tag, or ignored-label record | Partial | [git-p4](https://www.kernel.org/pub/software/scm/git/docs/git-p4.html) |
+| Classic protection | Nothing native | Not preserved | [Git Connector FAQ](https://portal.perforce.com/s/article/15318) |
+| Shelf, job, review, client | Nothing native | Not preserved by the converters reviewed | No supporting tool evidence |
+
+---
+
+## 5. Supported, unsupported, and uncertain capabilities
+
+**Documented and usable for this migration**
+
+- Perforce to Git source-and-history conversion with `git-p4`, followed by Git push to GitHub.com. [Migration paths](https://docs.github.com/en/migrations/overview/migration-paths-to-github) [git-p4](https://git-scm.com/docs/git-p4)
+- Incremental `git p4 sync`. [git-p4](https://git-scm.com/docs/git-p4)
+- `git-p4` label import, with unimportable labels explicitly ignored. [git-p4](https://www.kernel.org/pub/software/scm/git/docs/git-p4.html)
+- `git-p4` LFS import, without submit-back. [git-p4](https://git-scm.com/docs/git-p4)
+- EMU commit association only through the IdP primary email. [Reclaiming mannequins](https://docs.github.com/en/migrations/using-github-enterprise-importer/completing-your-migration-with-github-enterprise-importer/reclaiming-mannequins-for-github-enterprise-importer)
+
+**Unsupported**
+
+- GEI as a Perforce source. [github/gh-gei](https://github.com/github/gh-gei)
+- GitHub Importer as a Perforce client.
+- Git Connector or Git Fusion as an exporter of classic depot history. [Git Connector FAQ](https://portal.perforce.com/s/article/15318)
+- Mannequin reclaim as a way to fix commit authors. [Mannequins](https://docs.github.com/en/enterprise-cloud@latest/migrations/overview/mannequins-and-user-activity)
+- Automatic migration of protections, shelves, jobs, reviews, workspaces, and stream policy.
+- A guarantee that every integration, label, and branch relationship survives.
+
+**Conditionally feasible**
+
+- Selected text history, simple branches, one-way deltas, and EMU attribution after a tested email rewrite.
+
+**Requires further validation, with the missing evidence named**
+
+- Live migration-paths cell for Perforce to GHE.com and to GHES. Missing evidence: the rendered table row, saved with the page date.
+- Current Enterprise Cloud LFS per-file cap and repository size enforcement. Missing evidence: the current GitHub limit page for the customer’s plan.
+- `p4-fusion` upstream label support, LFS support, release cadence, and whether the resume-stall fix is present. Missing evidence: pinned release notes and a local test.
+- Ghost-commit behavior on the customer’s branch graph. Missing evidence: a known integrate that is absent from the target tree while present in `git log`. [issue 106](https://github.com/salesforce/p4-fusion/issues/106)
+- Late-submitted pending changelists. Missing evidence: a watermark test on the pinned `git-p4`.
+- Full `p4 protect` export semantics and a freeze mechanism. Missing evidence: customer admin procedure tested in a non-production depot.
+- Graph-depot sources, if any exist. Missing evidence: `p4 depots` output showing depot type `graph`.
+
+---
+
+## 6. Risks and limitations
+
+| ID | Limitation | Impact | Evidence | Next action |
+|---|---|---|---|---|
+| L1 | GEI does not support Perforce. A metadata importer must not be promised. | No issues, reviews, or permissions travel with an importer. | [github/gh-gei](https://github.com/github/gh-gei) | Design around `git-p4` or `p4-fusion`, then Git push. |
+| L2 | The GHE.com and GHES Perforce rows are not cleanly bound in retrieved text. One path on the page is officially unsupported. | A data-residency target may not have the same documented path as github.com. | [Migration paths](https://docs.github.com/en/migrations/overview/migration-paths-to-github) | Save the live table row for the actual target before scope approval. |
+| L3 | Default `git-p4` clone imports the head only. | History is silently omitted. | [git-p4](https://git-scm.com/docs/git-p4) | Make `@all`, a range, or snapshot a signed choice. |
+| L4 | Branch inference is unreliable. `p4-fusion` branch mode is simple-layout only. | Wrong partitioning or missing branches. | [git-p4](https://git-scm.com/docs/git-p4), [p4-fusion](https://github.com/salesforce/p4-fusion) | Require an explicit mapping manifest. |
+| L5 | Integrations are not Git merges. Ghost commits have been reported. | Reviewers can see a commit on a branch whose changes are not in the tree. | [p4-fusion](https://github.com/salesforce/p4-fusion), [issue 106](https://github.com/salesforce/p4-fusion/issues/106) | Default to `--noMerge` or linear history until a fidelity test passes. |
+| L6 | Labels are not global tags. Unimportable labels are ignored. | Missing releases or misplaced tags. | [git-p4](https://www.kernel.org/pub/software/scm/git/docs/git-p4.html) | Inventory labels. Approve ignore, inexact tag, or external manifest per label. |
+| L7 | `p4-fusion` drops binaries by default. A binary-only changelist can stall incremental resume. | Silent content loss, or a delta that never advances. | [p4-fusion](https://github.com/salesforce/p4-fusion), [PR 52](https://github.com/sourcegraph/p4-fusion/pull/52) | Make the binary flag mandatory in the runner. Test a binary-only changelist. |
+| L8 | GitHub push blocks files over 100 MB. LFS mode in `git-p4` cannot submit back. | Push failure, or no reverse bridge for binary depots. | [Comparison summary](https://www.releaseteam.com/perforce-to-git-migration/), [git-p4](https://git-scm.com/docs/git-p4) | Historical size scan. Freeze the LFS decision before baseline publication. |
+| L9 | EMU users cannot add historical emails. Noreply commits cannot be reattributed. | History exists in Git but does not link to the person. | [Reclaiming mannequins](https://docs.github.com/en/migrations/using-github-enterprise-importer/completing-your-migration-with-github-enterprise-importer/reclaiming-mannequins-for-github-enterprise-importer) | IdP audit and conversion-time rewrite. No post-hoc fix that preserves SHAs. |
+| L10 | Mannequins do not cover Git commits. | GEI attribution workflow does not apply. | [Mannequins](https://docs.github.com/en/enterprise-cloud@latest/migrations/overview/mannequins-and-user-activity) | Remove mannequin reclaim from the Perforce design. |
+| L11 | Protections, shelves, jobs, reviews, and workspaces have no target equivalent. | Access and in-flight work can be lost if not handled outside the converter. | [Git Connector FAQ](https://portal.perforce.com/s/article/15318) | Inventory and a transform, archive, or exclude decision for each. |
+| L12 | Stream-mapping cycles and view changes can omit files. | Incomplete history that still looks like a successful conversion. | [p4-fusion](https://github.com/salesforce/p4-fusion) | Reject cyclic views. Diff the resolved stream view against the Git tree. |
+| L13 | Converter load is high enough to hurt production Perforce. | Source outage during discovery or conversion. | [p4-fusion](https://github.com/salesforce/p4-fusion) | Throttled pilot, monitoring, and a stop condition. |
+| L14 | Published speed numbers are self-reported, and the 1 GB `git-p4` claim is not in the current manual. | Capacity planning based on the wrong limit. | [Sourcegraph](https://sourcegraph.com/blog/git-vs-perforce-salesforce-scalability-and-performance) | Measure the customer depot. Do not quote 100x as an acceptance criterion. |
+| L15 | Rebuilding a mirror changes SHAs. | Delta, validation, and downstream indexes break. | [repowise](https://docs.repowise.dev/perforce) | Append-only staging repo and a version-pinned configuration. |
+| L16 | EMU repository visibility is constrained. | A planned public repository cannot be created. | [GHES to GHEC migration](https://docs.github.com/en/migrations/using-github-enterprise-importer/migrating-between-github-products/migrating-repositories-from-github-enterprise-server-to-github-enterprise-cloud) | Confirm visibility policy with the enterprise owner. |
+
+---
+
+## 7. Recommended migration approach
+
+**Decision requested:** Approve a time-boxed validation spike. Do not approve full-fidelity Perforce migration development.
+
+| Option | Decision |
+|---|---|
+| GEI-native Perforce source | Reject. Unsupported. |
+| `git-p4` to a staging repository, identity rewrite, `git push` to the EMU repository | **Baseline candidate.** It is the path GitHub documents. |
+| `p4-fusion` for large text history | **Alternate candidate only.** Faster, but binaries, labels, LFS, branch fidelity, and resume behavior must pass gates. |
+| Git Connector or Git Fusion | Reject for classic depots. Reopen only if discovery finds graph-depot Git repos. |
+| Snapshot with no history | Acceptable fallback when history does not fit GitHub limits or fails validation. Keep Perforce readable for old history. |
+| Dual-write or bidirectional sync | Reject for the initial scope. |
+| Freeze, final delta, then open GitHub writes | **Required cutover model.** |
+
+**Proposed scope after the validation spike, not before it:**
+
+- **Phase 0, validation spike.** Record the live GitHub path row. Convert one representative text depot and one binary-heavy sample. Test labels, a known integrate, a late submit, author linking, LFS fetch from GitHub, and server load. This phase is still research, not a product build.
+- **Phase 1, limited capability.** One approved depot path or simple stream. Submitted history or an approved snapshot. IdP author map. One-way delta. Evidence pack. Exclude shelves, jobs, reviews, protections, and untested stream graphs.
+- **Phase 2.** Explicit branch map and a merge policy of either linear history or tested synthetic merges. Label-by-label disposition.
+- **Phase 3.** Binaries and LFS, only after the historical size scan and a clean-clone retrieval test. Permission redesign, not permission import.
+
+GitHub Expert Services should be asked whether they will run this path for a depot that exceeds ordinary Git hosting guidance. That is a procurement question, not a documented Perforce importer. [Migration paths](https://docs.github.com/en/migrations/overview/migration-paths-to-github)
+
+---
+
+## 8. GitLift gaps and proposed backlog
+
+| # | Candidate follow-up | Type | Depends on |
+|---|---|---|---|
+| 1 | Save the live migration-paths row for the customer’s exact target host | Research | Target owner |
+| 2 | Representative-depot validation: changelist ledger, hash sample, author link, label outcome, integrate sample, late submit | Research | Perforce read access |
+| 3 | Perforce-to-IdP map and unmapped-user policy | Decision, then story | IdP export |
+| 4 | Converter runner with pinned version, append-only state, and binary-policy lock | Story | 2 |
+| 5 | Evidence pack: ledger, skipped assets, hash sample, author exceptions | Story | 2 |
+| 6 | Inventory of shelves, jobs, reviews, protections, and client specs | Research | Perforce admin |
+| 7 | Binary and LFS design, including current tenant limits | Research | 2 |
+| 8 | Branch-mapping and merge-policy specification | Research | 2 and issue 106 retest |
+| 9 | Freeze and cutover runbook, including pending and shelved work | Story | 5 and 6 |
+| 10 | Server-load test and thread cap | Research | Production-like server |
+| 11 | Converter maintenance, license, and dependency review | Story | 2 |
+| 12 | Target readiness: EMU membership, teams, rulesets, visibility, secrets | Story | Enterprise admin |
+
+GitLift capability gaps relative to this source are a Perforce reader, a mapping manifest, an identity rewrite, a changelist ledger, an exclusion report, a validation report, and a freeze check. Whether any of those already exist was not in the ticket evidence.
+
+---
+
+## 9. Acceptance criteria and remaining decisions
+
+| Criterion | Result |
+|---|---|
+| AC1. Discovery, user mapping, initial migration, delta, validation, and cutover | Sections A–F answer all 30 questions. |
+| AC2. Each limitation has impact, evidence, and next action | Section 6, L1–L16. |
+| AC3. Unverified capabilities are RFV, with missing evidence named | Section 5 and the RFV rows in G2. |
+| AC4. Recommended approach, gaps, risks, and follow-up | Sections 6, 7, and 8. |
+
+**Product Owner decisions still required**
+
+1. Is the enterprise on github.com or GHE.com? L2 stays open until that row is saved.
+2. For unmapped historical users, keep the original email unlinked, or rewrite to an archive identity?
+3. Are binaries in scope, and is loss of submit-back acceptable?
+4. Is merge history required, or is linear history with an integration manifest acceptable?
+5. What freeze window and Perforce read-only retention period will the business accept?
+6. Is full Perforce fidelity a mandatory product requirement? If yes, the evidence says do not proceed. If source and selected history are enough, proceed only through the validation spike.
+
+**Spike completion:** The research deliverable is complete. Product Owner review of this report is the remaining Definition of Done item. No migration was run, and no unsupported capability is presented as feasible.
