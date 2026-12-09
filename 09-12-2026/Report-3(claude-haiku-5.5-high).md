@@ -1,7 +1,3 @@
-I'll start by researching the Perforce-side tooling, the GitHub import tooling, and the EMU user model.
-
-The first results raise a conflict: one GitHub page lists Perforce paths, but GEI's supported-sources page does not list Perforce. I need to resolve that, and check EMU attribution and Perforce's own GitHub tooling.
-
 # Perforce Helix Core → GHEC EMU Migration Feasibility Report
 
 **Status:** Research spike, research-only. No implementation, proof of concept, or migration was performed.
