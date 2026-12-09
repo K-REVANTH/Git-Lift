@@ -8,9 +8,7 @@ Description
 
 1. User Story
 
-As a GitLift Product Owner evaluating support for Perforce migrations,
-I want to investigate the feasibility of migrating Perforce Helix Core repositories to GHEC EMU,
-so that I can understand the supported migration scope, limitations, risks, and required capabilities before planning implementation.
+As a GitLift Product Owner evaluating support for Perforce migrations, I want to investigate the feasibility of migrating Perforce Helix Core repositories to GHEC EMU, so that I can understand the supported migration scope, limitations, risks, and required capabilities before planning implementation.
 
 2. JTBD
 
@@ -19,7 +17,6 @@ When evaluating Perforce as a new source SCM for GitLift, I want to understand t
 3. Business Context
 
 GitLift needs to assess Perforce Helix Core as a potential migration source.
-
 The investigation must establish what can be migrated, what cannot be preserved, and which capabilities require additional work.
 
 Why Now: Establish feasibility before committing to Perforce migration development.
@@ -27,113 +24,71 @@ Why Now: Establish feasibility before committing to Perforce migration developme
 4. Spike Investigation Questions
 
 A. Discovery
-
 How are repositories, depots, streams, and branches organized in Perforce Helix Core?
-
 What source information can be discovered, including file history, changelists, users, permissions, and metadata?
-
 How can Perforce depots or streams be mapped to GitHub repositories and branches?
-
 What limitations exist when discovering large Perforce environments?
 
 B. User Mapping
-
 How are users and historical contributors represented in Perforce?
-
 How can Perforce users be mapped to GitHub Enterprise Managed Users?
-
 Can historical authorship and contribution information be preserved?
-
 What happens to historical contributions belonging to unmapped, inactive, or deleted users?
 
 C. Initial Migration
-
 What approaches are available to migrate Perforce source content and history to GHEC?
-
 Can complete changelist history, branches, tags or labels, and file revisions be preserved?
-
 How are Perforce-specific metadata and relationships represented in GitHub?
-
 What limitations exist for large repositories, binary files, and Git LFS?
-
 Which Perforce assets cannot be migrated or require transformation?
 
 D. Delta Migration
-
 Can changes made in Perforce after initial migration be identified and migrated?
-
 How can newly added, modified, deleted, and renamed files be accounted for?
-
 Can subsequent changes preserve their original history and contributor information?
-
 What limitations or risks exist around duplicate changes, conflicting updates, and repeated delta migrations?
 
 E. Migration Validation
-
 How can source and target content be compared to establish migration completeness?
-
 Can file revisions, branches, history, and contributor information be validated?
-
 How can expected differences caused by Perforce-to-Git transformation be identified?
-
 What evidence is required to distinguish successful migration, accepted differences, and migration failures?
 
 F. Cutover
-
 What prerequisites must be satisfied before moving development activity from Perforce to GHEC EMU?
-
 How can final source changes be accounted for during cutover?
-
 What repository, user-access, and governance checks are required before cutover approval?
-
 What risks, restrictions, and recovery considerations must be addressed before retiring Perforce as the active source?
 
 G. Overall Feasibility
-
 What migration approaches or existing solutions are available for Perforce to GHEC EMU?
-
 Which capabilities are feasible, conditionally feasible, unsupported, or require further validation?
-
 What Perforce-specific gaps must GitLift address?
-
 What dependencies and risks could affect migration completeness?
-
 What is the recommended migration approach and proposed implementation scope for GitLift?
 
 5. In Scope
 
 Research Perforce Helix Core migration feasibility.
-
 Investigate discovery, user mapping, initial migration, delta migration, validation, and cutover.
-
 Identify supported and unsupported migration content and metadata.
-
 Document migration limitations, risks, and dependencies.
-
 Recommend a migration approach and identify GitLift capability gaps.
 
 6. Out of Scope
 
 Implementing Perforce migration capabilities.
-
 Executing an actual migration or proof of concept.
-
 Modifying existing GitLift migration workflows.
-
 Performing production cutover.
 
 7. Constraints
 
 Investigation must remain research-only.
-
 Findings must be supported by documented evidence.
-
 Unsupported capabilities must not be presented as feasible.
-
 Unknown feasibility must be clearly identified rather than treated as confirmed.
-
 Implementation decisions must remain outside this spike.
-
 
 
 Acceptance Criteria
@@ -165,43 +120,26 @@ Then the report must provide a recommended migration approach, identified GitLif
 9. Definition of Done
 
 The spike is complete when:
-
 All 30 investigation questions have documented findings.
-
 Each migration area has a feasibility assessment.
-
 Supported, unsupported, and uncertain capabilities are identified.
-
 Perforce-specific migration limitations are documented.
-
 Risks and dependencies are recorded.
-
 A recommended migration approach is provided.
-
 GitLift capability gaps and candidate follow-up stories are identified.
-
 The Product Owner has reviewed the consolidated feasibility report.
 
 10. Expected Deliverable
 
 Perforce Helix Core to GHEC EMU Migration Feasibility Report
-
 The report must contain:
-
 Executive summary
-
 Source SCM assessment
-
 Migration feasibility by phase
-
 Metadata preservation and transformation assessment
-
 Supported and unsupported capabilities
-
 Migration risks and limitations
-
 Recommended migration approach
-
 GitLift gaps and proposed backlog items
 
 Spike Outcome: A decision-ready assessment establishing whether and how GitLift should support Perforce Helix Core to GHEC EMU migration.
