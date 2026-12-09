@@ -1,0 +1,259 @@
+# Perforce Helix Core → GitHub Enterprise Cloud with Enterprise Managed Users  
+## Migration Feasibility Report
+
+**Assessment date:** 9 December 2026  
+**Purpose:** Research-only assessment for GitLift product planning  
+**Decision status:** **Conditionally feasible for source code and selected history; full-fidelity migration is not established**
+
+This report supersedes the earlier draft. That draft was **not final-quality**: it contained incomplete citations and, more importantly, treated some tool behavior and GitHub limits too broadly. The findings below distinguish documented capabilities from proposed designs and unverified outcomes. No Perforce environment was inspected and no migration or proof of concept was run.
+
+## 1. Executive decision
+
+**GitLift can reasonably investigate a Perforce-to-Git-to-GHEC EMU migration product, but should not yet promise complete Perforce migration.** The most defensible self-service path is to convert a defined Perforce depot path into Git, validate that Git repository, and push it to the target organization. `git p4` documents full-history import and subsequent sync; p4-fusion documents faster conversion and incremental reruns. Neither establishes that every Perforce stream, integration, label, permission, or collaboration artifact will retain its original meaning in GitHub.  
+
+**Do not assume a self-service GitHub Enterprise Importer (GEI) migration from Perforce.** GitHub's GEI supported-source list does **not** include Perforce. Its migration-paths page does mention Perforce and points readers toward GitHub Expert Services where an official-tool path is unavailable. These pages should be reconciled with GitHub before GitLift makes a vendor-support claim; the evidence does not justify saying either “GEI supports Perforce” or “GitHub offers no Perforce assistance.”  
+
+**Recommended product decision:** Authorize a bounded **follow-up validation spike**, not a full migration implementation. Make a GitLift MVP conditional on demonstrated content completeness, acceptable history transformation, EMU attribution, and repeatable cutover for a representative depot. Binary-heavy depots or complex stream/integration graphs must not be included in a generic MVP promise.
+
+### Feasibility summary
+
+| Area | Assessment | Principal qualification |
+|---|---|---|
+| Discovery | **Feasible** for accessible Perforce objects | Results depend on permissions, depot type, scope, and server limits. |
+| User mapping | **Conditionally feasible** | GitHub attribution requires the right commit email for an EMU account; other identities remain exceptions. |
+| Initial source/history migration | **Conditionally feasible** | Tool-, layout-, and asset-dependent; not a confirmed self-service GEI Perforce path. |
+| Delta migration | **Conditionally feasible** | Converter-side incremental import is documented; safe repeated delivery to GitHub needs validation. |
+| Validation | **Feasible to design; outcome unverified** | Requires a Perforce-to-Git reconciliation process and agreed exceptions. |
+| Cutover | **Operationally feasible; unverified here** | Requires a write freeze or equivalent control, final reconciliation, access readiness, and rollback plan. |
+| Complete Perforce metadata preservation | **Not supported on current evidence** | Perforce-only objects and relationships need transformation, separate retention, or explicit exclusion. |
+
+**Status terminology used below:** **Feasible** means the necessary mechanism is documented; **Conditional** means it depends on a stated configuration or validation; **Unsupported** means the named tool does not provide the capability or no supported migration path is documented; **Requires further validation (RFV)** means evidence is insufficient to promise the result.
+
+---
+
+## 2. Source SCM and target assessment
+
+Perforce's top-level versioned-file containers are **depots**; an installation may have several depot types, including local, stream, archive, spec, and graph. A stream depot contains streams with hierarchy and policy. Classic codelines can instead be represented by depot paths and branch mappings. A Perforce depot is therefore **not automatically equivalent to one GitHub repository**, and a Perforce branch mapping is not itself a Git branch containing an independent sequence of Git commits.  
+
+Perforce records revisions and per-file integration relationships. `p4 filelog` exposes revision, changelist, action, date, user, client, file type, and description information; `p4 integrate` records source and target files and revision relationships. These are richer or differently structured than Git commits and parent links. A converted Git history can be useful and traceable without being structurally identical to Perforce history.  
+
+The proposed **target** is an organization in GitHub Enterprise Cloud using Enterprise Managed Users (EMU). Confirm whether it is hosted on **GitHub.com or GHE.com**, because tool availability differs: GitHub Importer is GitHub.com-only and does not import a non-Git Perforce depot directly. A converted Git repository can instead be delivered using an appropriate Git push workflow, subject to target policies and limits.  
+
+---
+
+## 3. Answers to all 30 investigation questions
+
+### A. Discovery
+
+**A1. How are repositories, depots, streams, and branches organized? — Feasible to discover; mapping is conditional.**  
+Inventory depot types first. For local/classic depots, identify the paths teams treat as projects and codelines, plus their branch views. For stream depots, inventory each stream, its parent, type, and view. Do not infer a GitHub repository boundary from a depot name alone. Perforce documents depots, stream hierarchy, branch mappings, and their respective listing commands.  
+
+**A2. What source information can be discovered? — Feasible, subject to access.**  
+A discovery inventory can use Perforce's commands for depots, streams, branches, submitted and pending changelists, labels, users, protections, and file history. `p4 describe` supplies changelist details and affected files; `p4 filelog` supplies revision-level details; `p4 integrated` exposes submitted integrations. Shelved files can also be queried separately rather than being mistaken for submitted history. Changelist attributes and restricted descriptions require particular permissions. The completeness of discovery for a real GitLift service identity is **RFV** until its access is tested.   
+
+**A3. How can depots or streams map to repositories and branches? — Conditional.**  
+Define an explicit, reviewed **mapping manifest**: source server and depot path; included and excluded subpaths; stream or classic-branch identity; destination organization/repository; Git branch name; and treatment of cross-boundary changelists. `git p4` supports depot-path import and branch detection but says branch relationships can be difficult to infer; it offers explicit `branchList` mappings. p4-fusion's branch mode supports simple path layouts, while its stream-mapping mode can consolidate mapped content into one Git branch. Those are different representations and must not be silently interchanged.  
+
+**A4. What limits discovery in large environments? — Conditional.**  
+Broad `p4 filelog` requests can generate very large output and encounter configured `maxresults` limits. Restricted changelists can conceal details from an underprivileged account. Archived or purged revisions can retain discoverable metadata while content is unavailable. Inventory must therefore be paged or partitioned, permission-aware, and accompanied by counts and extraction errors; server-load and duration estimates require measurement on the actual installation.   
+
+### B. User mapping
+
+**B1. How are users and historical contributors represented? — Feasible to inventory; interpretation is conditional.**  
+Submitted file revisions identify the submitting Perforce user; changelist details identify the changelist creator and related metadata. Historical identifiers must be inventoried from history, **not only from the current user list**: an old changelist may refer to an identity that is no longer active. Determine separately how the selected converter populates Git *author* and *committer* names, emails, and timestamps.  
+
+**B2. How can Perforce users map to EMU users? — Conditional.**  
+Build an approved mapping from **historical Perforce identity → intended managed user → that user's current primary IdP email**, with explicit exceptions. In an EMU enterprise, users cannot add arbitrary email addresses to their GitHub account; GitHub says only commits authored with a managed user's primary IdP email attribute to that managed account. Apply any required email transformation **before producing the Git history intended for publication**, and check the generated commit headers. Do not confuse a converter's `--preserve-user` option on `git p4 submit`—which affects submissions *back to Perforce*—with a proven Perforce-to-EMU author-mapping solution.  
+
+**B3. Can historical authorship and contribution information be preserved? — Conditional.**  
+Git commits can retain historical author names, emails, dates, and messages to the extent the converter emits them correctly; **GitHub account attribution** is a separate outcome requiring the EMU email match. GitHub's **mannequin reclamation does not reattribute Git commits**; it concerns non-commit activity migrated with applicable GitHub migration tools. Whether historical commits appear in a particular user's contribution graph is a further GitHub-product outcome that must be checked against the intended account and repository settings rather than inferred solely from a stored author string. 
+
+**B4. What happens to unmapped, inactive, or deleted users? — Conditional; policy decision required.**  
+Their historical author strings can remain in Git if emitted by the converter, but **do not promise attribution to a managed account** unless the required managed account and email match exist. Do not automatically rewrite these commits to an active person's identity: that would misstate authorship. Record each exception, preserve the historical identifier where permitted, and decide with security/privacy and records owners whether to retain the email, use an approved replacement identity, or retain history only in a restricted archive. Mannequin reclamation is not a workaround for Git commits. 
+
+### C. Initial migration
+
+**C1. What approaches are available? — Conditional.**
+
+| Approach | Documented capability | Assessment |
+|---|---|---|
+| **`git p4` → Git → GitHub** | `//path@all` imports depot history; `git p4 sync` imports later changes; branch and label options and Git LFS import configuration exist.  | **Candidate** for controlled layouts; assess performance and fidelity. |
+| **p4-fusion → Git → GitHub** | Converts Perforce history into a bare Git repository; documents simple branch mode, stream mapping, binary inclusion option, and incremental reruns.  | **Candidate** where its documented layout constraints are acceptable; assess maintenance, dependencies, and fidelity. |
+| **Perforce-provided Git integration products** | Not sufficiently assessed from current primary evidence. | **RFV**; do not put into committed scope without product/version/support review. |
+| **GitHub Importer directly from Perforce** | Importer requires a Git repository; it does not import a non-Git VCS directly and is unavailable on GHE.com.  | **Unsupported as a direct Perforce path.** |
+| **GEI directly from Perforce** | Perforce is absent from GEI's published supported-source list; GitHub's migration-path guidance points toward specialist assistance.   | **No confirmed self-service path; ask GitHub.** |
+
+**C2. Can complete changelists, branches, labels, and file revisions be preserved? — Not as a blanket promise.**  
+A converter can reproduce many **submitted file states** and corresponding Git commits, but Perforce revision numbers and integration records are not Git-native objects. `git p4` offers full-history import, branch detection, and `--import-labels`; it describes `--detect-labels` as deprecated and limited. p4-fusion documents simple branch support and warns that a Perforce integration is not a one-to-one Git merge. A changelist spanning multiple mapped branches may become multiple Git commits; an excluded path may leave no Git commit for an otherwise valid Perforce changelist. Thus **“one changelist = one commit” and “all history preserved” are not safe product-wide guarantees**. Validate each selected layout and label category.  
+
+**C3. How is Perforce metadata represented in GitHub? — Partial transformation.**  
+A converter may place changelist text in commit messages and source identity in author fields; paths become Git paths, selected codelines become branches, and eligible labels may become tags. Preserve a separate **changelist-to-commit ledger**, including zero-, one-, and many-commit mappings and exclusions. Do **not** assume p4-fusion creates `refs/cl/<CL>` in a production release: although its current README discusses that feature, the corresponding GitHub result is a **pull request**, and its merge/release status was not established for this assessment. If those refs are unavailable, GitLift must generate its own ledger. Perforce protection rules, stream policies, integration records, and jobs have no demonstrated automatic GitHub representation in the evaluated path.   
+
+**C4. What limits apply to large repositories, binaries, and LFS? — Conditional; potentially blocking.**  
+p4-fusion says it **discards binary files by default** unless `--includeBinaries` is enabled. `git p4` documents Git LFS processing rules for large files, but notes that its large-file mode does **not** support `git p4 submit` back to Perforce. The chosen GitHub delivery method matters: **GEI-specific** archive/temporary import limits must not be applied as if they were the rules for a normal Git push. GitHub documents limits such as a 100 MiB Git-file limit and, in its migration guidance, a 2 GiB single-push limit; confirm current target-specific limits, LFS entitlement, and the actual push strategy before sizing. GEI does not carry LFS *objects* for its supported migrations, so it would not remove the need to plan LFS-object delivery if an intermediate GEI path were used.   
+
+**C5. Which assets cannot migrate or need transformation? — Partial; several RFV.**  
+At minimum, treat **shelves and pending work; jobs and their links; Perforce protections/groups; client specs; stream policies; per-file integration records; file-type semantics; and nonrepresentable or partial labels** as separate inventory lines, **not as implicitly migrated source history**. GitHub repository access, rulesets, and branch governance require their own target design. p4-fusion explicitly does not handle `.git` directories in Perforce history. Deleted, archived, purged, or inaccessible content needs an exception report rather than a silent “success.” Whether a particular asset can be recreated through a custom GitLift extension is **RFV**, not proof that the evaluated converters migrate it.   
+
+### D. Delta migration
+
+**D1. Can later Perforce changes be identified and imported? — Conditional.**  
+Yes at the converter level: `git p4 sync` imports new Perforce changes; p4-fusion documents rerunning conversion against its existing bare repository and continuing after the last processed changelist. **That is not yet proof of an end-to-end GitLift delta workflow** across failures, configuration changes, multiple mapped branches, and GitHub pushes. Persist source high-water marks and target refs and test repeated runs.  
+
+**D2. How are additions, edits, deletions, and renames handled? — Conditional.**  
+The converter must turn each included changelist's resulting file state into Git additions, modifications, and deletions. Perforce records `p4 move` and integration relationships; Git's representation does not retain a Perforce move record as such. Validate **both content and path outcomes**, especially moves across proposed repository boundaries, case-only renames, deletes followed by re-adds, and integrations. “Git displays a rename” is not an adequate substitute for file-state reconciliation.  
+
+**D3. Can later changes retain history and contributors? — Conditional, end-to-end RFV.**  
+Later Perforce changes can become additional Git commits through the documented sync/rerun mechanisms. Whether *each* resulting author, timestamp, message, branch, and target account attribution remains correct must be checked for delta output just as for initial output. Preserve the identity mapping and conversion configuration between runs.   
+
+**D4. What risks arise on repeats and conflicting updates? — Conditional; design required.**  
+A last-processed-changelist mechanism alone does not establish crash-safe, exactly-once delivery. GitLift needs an idempotency ledger, reconciliation after partial failures, a stable mapping/configuration version, and checks that target branches still point to the expected prior commits. A GitHub-side commit made before final Perforce sync creates a **dual-write/divergence problem**; prefer a single writer and refuse non-fast-forward delta pushes rather than automatically force-pushing or merging transformed histories. Changes in branch or author policy can rewrite commits and invalidate previous evidence. The safe behavior in those cases is **RFV until tested**.  
+
+### E. Migration validation
+
+**E1. How can completeness be established? — Feasible to design; execution RFV.**  
+Establish a signed or otherwise controlled **source baseline**: included depot paths, latest submitted changelist per mapped path, branch/stream and label inventories, and explicit exclusions. For selected checkpoints—and ultimately each in-scope final head—compare a normalized manifest of **path, file presence, file bytes/hash, and relevant executable/symlink behavior** from Perforce with the converted Git tree. Also reconcile the set of in-scope changelists against the GitLift changelist-to-commit ledger. p4-fusion documents a `validate-migration.sh` script, but GitLift must assess its applicability and independently verify target-side refs and content.  
+
+**E2. Can revisions, branches, history, and contributors be validated? — Conditional.**  
+Yes, with **different tests for different claims**: compare selected Perforce `path#revision` bytes to the mapped Git tree; reconcile branch heads and representative historical checkpoints; audit ledger cardinality and commit metadata; then sample GitHub's displayed managed-user attribution. Do not require Perforce revision numbers, merge topology, and Git commit SHAs to match—they are different models. File history involving inaccessible or purged content must be marked unverifiable, not passed.   
+
+**E3. How are expected differences identified? — Feasible.**  
+Create a versioned **transformation and exclusions register before conversion**. It must identify: path remapping, split changelists, synthetic Git commits, integration-to-parent policy, eligible/ineligible labels, file-type normalization, LFS pointer substitutions, intentionally omitted assets, and identity exceptions. Compare actual results against those rules; a difference is “accepted” only if its source object, reason, owner, and approval are recorded. p4-fusion explicitly warns that its Perforce integration mapping is not one-to-one with Git merges. 
+
+**E4. What evidence distinguishes success, accepted difference, and failure? — Feasible to specify; thresholds need approval.**
+
+| Outcome | Minimum evidence |
+|---|---|
+| **Success** | Source inventory and high-water mark captured; every in-scope changelist accounted for; required checkpoint and final-head trees match; intended branches/tags and LFS objects are present; identity/access checks pass; final target refs recorded. |
+| **Accepted difference** | Individual exception tied to a source object and destination outcome; documented transformation reason; impact and approving owner recorded. |
+| **Failure / no-go** | Missing in-scope bytes or changelist without an approved exception; unexpected author substitution; branch-head mismatch; unavailable required LFS object; failed governance/access check; or unresolved divergence. |
+
+The approval thresholds—for example, whether *any* inaccessible historical revision blocks launch—are business decisions and **RFV** until the Product Owner and records/security owners sign off.
+
+### F. Cutover
+
+**F1. What are the prerequisites? — Conditional.**  
+Approve the scope and exception policy; provision the destination EMU organization, users, teams, and appropriate repository access; confirm the identity map; configure repository visibility, default branch, rulesets, branch protection, secret scanning, CI, and LFS; verify target sizing and push permissions; complete at least one representative end-to-end validation; and appoint migration and rollback owners. GitHub documents that EMU commit attribution depends on primary IdP email, and that repository-level migration workflows do not automatically grant users the access they need. Those GEI access observations are a **planning warning**, not a claim that GEI is being used for Perforce.  
+
+**F2. How are final changes captured? — Conditional.**  
+Record the source high-water mark; prevent new Perforce submissions to the included paths; wait for in-flight submissions; run the final converter delta; deliver it to GitHub; reconcile all changelists through the final mark; validate final heads and required LFS objects; then grant GitHub write access. A freeze may be enforced operationally or through Perforce protections, but the precise enforcement and visibility of restricted changes need testing in the actual installation. Do not claim GEI provides this delta: the proposal uses converter-side incremental sync.   
+
+**F3. What checks are needed for approval? — Feasible to specify.**  
+Require evidence of: correct target organization and repository names; branch heads and required tags; Git object and LFS availability; representative builds; historical author samples and unmapped-user report; least-privilege team access; rulesets and default branch; CI and integrations; backup/retention plan; reconciliation sign-off; and named go/no-go approvers. A source-code push does **not** itself configure GitHub governance or reproduce Perforce protections.
+
+**F4. What are the retirement and recovery risks? — Conditional.**  
+Keep Perforce available **read-only** for a defined retention period; retain inventories, converter configuration, identity-map version, logs, ledger, and target ref SHAs. Pre-cutover recovery is to keep Perforce authoritative and correct/re-run the conversion. After GitHub becomes authoritative, **returning to Perforce is a separate reverse-migration project**, not an assured rollback: `git p4 submit` exists, but has prerequisites and is unavailable in its documented large-file mode. Set a rollback decision deadline and do not retire Perforce until records, access, and recovery owners approve. 
+
+### G. Overall feasibility
+
+**G1. What solutions exist? — Conditional.**  
+`git p4` and p4-fusion are documented converter candidates; a converted Git repository can be pushed through a Git delivery workflow. Direct GitHub Importer-from-Perforce is unsupported. A self-service GEI Perforce source is unconfirmed; ask GitHub whether an expert-led offering covers this exact target, scope, and metadata requirement. Perforce-provided Git integration products remain **RFV**, not rejected or endorsed.     
+
+**G2. What is feasible, conditional, unsupported, or unknown?**
+
+| Classification | Capability |
+|---|---|
+| **Feasible mechanism** | Perforce inventory; conversion of selected accessible submitted history to Git; converter-side identification/import of later changes. |
+| **Conditional outcome** | Complete in-scope file states; branch and label mapping; historical identity attribution; binary/LFS delivery; repeatable deltas; cutover. |
+| **Unsupported in evaluated direct path** | Direct Perforce import through GitHub Importer; assumption that GEI offers a documented self-service Perforce source; automatic preservation of Perforce-native access rules and integration records as identical GitHub objects. |
+| **RFV** | Complex streams; cross-depot/multi-branch changelists; exact label coverage; source content that has been purged; chosen converter's author mapping; crash recovery and repeated delta correctness; Perforce-provided alternatives; expert-led service scope. |
+
+Evidence for these distinctions is set out in A–F; in particular, see the converter, importer, and EMU documentation.     
+
+**G3. What Perforce-specific gaps must GitLift address?**  
+Depot/stream and branch-view discovery; explicit repository-boundary mapping; cross-boundary changelists; integration and label policy; binary/LFS inventory and delivery; changelist-to-commit traceability; historical identity and exception mapping; protections and collaboration-asset inventory; file-type and path normalization; source-load controls; and source-versus-target reconciliation.
+
+**G4. What dependencies and risks affect completeness?**  
+Perforce permissions and server capacity; accessible historical archives; the chosen converter's behavior and maintenance; source layout complexity; accurate IdP primary emails; GitHub hosting variant and policies; Git/LFS size and delivery constraints; a single-writer cutover window; and approved handling of non-Git metadata. The most serious risk is a migration that appears to have succeeded while silently omitting binaries, source paths, inaccessible history, or unattributed contributors.    
+
+**G5. What approach and scope should GitLift pursue?**  
+Adopt the staged recommendation in Section 6: first validate **one explicitly bounded source path**, all its required submitted content, its historical identities, repeated delta behavior, and a freeze-based cutover. Promote branches, labels, and large assets into product scope only after their respective acceptance tests pass. Do not market a general “complete Perforce migration” capability from this spike.
+
+---
+
+## 4. Metadata preservation and transformation matrix
+
+| Source item | Proposed destination or treatment | Assessment |
+|---|---|---|
+| Included submitted file states | Git trees and blobs, or LFS pointers plus objects | **Conditional:** compare bytes and paths. |
+| Changelist ID and description | Commit metadata where emitted, **plus external GitLift ledger** | **Conditional:** zero/one/many commit mappings must be supported. |
+| Historical submitter and time | Git author/committer headers | **Conditional:** audit actual converter output and EMU matching. |
+| Perforce file revision number | External ledger keyed by depot path/revision | **Not a native Git revision number.** |
+| Classic codeline / stream | Selected Git branch or repository boundary | **Conditional:** mapping and view semantics may differ. |
+| Integration record | Possible Git parent/merge relationship plus retained source record | **Partial:** not one-to-one.  |
+| Label | Git tag only when an appropriate whole-repository commit can represent it | **Conditional:** otherwise retain in exception inventory.  |
+| Binary content | Git blob or LFS object | **Conditional:** p4-fusion excludes it by default.  |
+| Protection/group/client/stream policy | Separately designed GitHub teams, access, and rules | **No demonstrated automatic preservation.** |
+| Shelf, job, review, pending work | Separate export, archive, or future custom transformation | **Outside proposed source-history MVP; feasibility RFV.** |
+| Purged historical content | Exception record | **Cannot reconstruct unavailable bytes from retained metadata.**  |
+
+## 5. Limitations, impact, evidence, and next action
+
+| ID | Limitation and impact | Evidence | Required next action |
+|---|---|---|---|
+| **L1** | No confirmed **self-service GEI Perforce** source; choosing GEI prematurely could invalidate the design. | GEI supported-source list versus GitHub's expert-led migration-path guidance.   | Obtain written GitHub confirmation of supported path, hosting, scope, and service terms. |
+| **L2** | Depot/stream views and cross-boundary changelists may yield wrong repository or branch history. | Branch-detection and simple-layout constraints.   | Approve mapping manifest; test complex cases. |
+| **L3** | Perforce integrations are not identical Git merges; future merge behavior may change. | Converter warning and Perforce integration model.   | Compare merge policies on representative branches; choose and document one. |
+| **L4** | Binary omission can silently break builds or completeness. | p4-fusion default.  | Inventory binaries; prohibit “success” when required content is excluded. |
+| **L5** | Large-file/LFS constraints can block delivery; LFS pointers without objects are incomplete. | `git p4` LFS behavior and GitHub migration limits.   | Validate the **actual** Git-push/LFS method and target entitlement. |
+| **L6** | Incorrect, inactive, or absent EMU identity prevents promised attribution. | GitHub EMU commit-attribution rules.  | Audit historical identities and approve exception policy. |
+| **L7** | Labels may not correspond to a representable whole-repository Git commit. | `git p4` label-import limitations.  | Classify labels; test tag output; retain unmappable label definitions. |
+| **L8** | Permissions can hide source history; purged content may be irretrievable. | Perforce restricted-description, filelog, and archive documentation.   | Audit service-account access and unavailable revisions before claiming coverage. |
+| **L9** | Converter incremental support does not prove exactly-once GitHub delivery or safe dual-writes. | Documented sync/rerun mechanisms establish only converter-side behavior.   | Test failure/retry and non-fast-forward cases; enforce single writer. |
+| **L10** | Perforce governance and collaboration assets do not automatically become GitHub equivalents. | Perforce exposes these as separate commands/objects; evaluated conversion tools address depot-to-Git history.   | Inventory and specify recreate, archive, or exclude treatment for each. |
+| **L11** | A tool feature mentioned in a README may not be in the selected release; missing CL refs would undermine traceability. | p4-fusion README and corresponding pull request.   | Pin and inspect the exact release; maintain an independent ledger regardless. |
+| **L12** | GitHub Importer cannot directly import Perforce and is unavailable on GHE.com. | GitHub Importer documentation.  | Exclude direct use; confirm target hostname. |
+
+**Evidence gaps requiring further validation:** No representative depot, target EMU enterprise, converter release, access token, file-size inventory, identity map, or approved acceptance threshold was supplied. Consequently, this report establishes a **conditional architecture and test plan**, not a verified migration success or implementation estimate.
+
+---
+
+## 6. Recommended approach and GitLift scope
+
+### Recommended migration journey
+
+1. **Discover and classify.** Inventory depots, stream/classic branches, changelists, file types and sizes, labels, integrations, historical users, permissions, and separately retained assets. Record inaccessible and purged content.
+2. **Approve a source-to-target mapping.** Select bounded depot paths, repository boundaries, branch policy, required content, and accepted exceptions.
+3. **Choose a converter by evidence.** Compare `git p4` with a **pinned** p4-fusion release on a representative depot. The choice is **not decided by this research spike**; benchmark fidelity, incremental behavior, operational support, and performance.
+4. **Convert into a controlled staging Git repository.** Apply the approved identity strategy; keep converter configuration stable; produce the independent changelist ledger and asset-exclusion report. Include required binaries or stop—the default p4-fusion exclusion must never be mistaken for completeness.
+5. **Validate before publication.** Reconcile changelists, historical checkpoints, final trees, branches, tags, author fields, and LFS objects. Record approved differences.
+6. **Deliver to an EMU organization and verify again.** Push Git branches/tags and LFS objects using the selected target-compatible method; confirm GitHub account attribution, access, and governance.
+7. **Run controlled deltas, then cut over.** Keep Perforce authoritative until a submission freeze, final delta, final validation, and go/no-go approval. Retain Perforce read-only afterward.
+
+This is a **recommended design for validation**, not an assertion that GitLift already has these capabilities.
+
+### Proposed product boundary
+
+**Candidate MVP, only if validation passes:** one explicitly mapped depot path or simple codeline; accessible submitted history; **all required content, including binaries if present**; a reproducible converter run; author-exception reporting; converter-side delta plus GitLift reconciliation; GitHub push; validation evidence; and freeze-based cutover.
+
+**Not in MVP without separate proof:** arbitrary multi-depot stream views; complete Perforce merge semantics; universal label-to-tag conversion; automatic shelves/jobs/reviews migration; Perforce protections-to-GitHub-policy equivalence; bidirectional coexistence; or a guarantee that every historical contributor will appear as an EMU account.
+
+**Important scope correction:** “Exclude binaries from MVP” is acceptable **only** for a source path proven to contain no required binary content, or with an explicit, approved source-loss exception. It is not a safe general MVP definition.
+
+---
+
+## 7. GitLift gaps and candidate follow-up backlog
+
+| Priority | Candidate work item | Evidence needed to close it |
+|---|---|---|
+| **P0** | Confirm GitHub-supported/expert-led Perforce options and GitHub.com versus GHE.com target | Written GitHub answer for this migration path. |
+| **P0** | Representative converter comparison | Pinned releases; reproducible runs; source/Git checkpoint and final-head results; runtime and server-load measurements. |
+| **P0** | Perforce inventory and mapping specification | Complete in-scope paths, branches, streams, file types, sizes, labels, integrations, and restricted/unavailable content. |
+| **P0** | Identity mapping and exception policy | Historical-user inventory, IdP primary-email matches, actual generated commit headers, target attribution samples. |
+| **P0** | Content and changelist validation framework | Ledger covering zero/one/many mappings, normalized manifests, failure and accepted-difference reports. |
+| **P0** | Binary/LFS and GitHub delivery assessment | Required-object inventory, tested push/LFS workflow, target limits and entitlement. |
+| **P1** | Delta idempotency and cutover design | Initial-plus-multiple-delta tests; interrupted-run recovery; non-fast-forward and freeze tests. |
+| **P1** | Branch/integration/label policy | Real branch graphs and labels; documented transformation outcomes and developer acceptance. |
+| **P1** | Access and governance recreation | Signed Perforce-to-GitHub access matrix; validated teams, rulesets, CI, and ownership. |
+| **P2** | Shelves, jobs, reviews, and other metadata disposition | Separate archive, transformation, or approved exclusion decision. |
+| **P2** | Tool governance | License, maintenance, dependencies, exact feature/release verification, and support owner. |
+
+These are **candidate stories for planning**, not implementation decisions taken by this spike.
+
+## 8. Product Owner decision and Definition of Done
+
+**Recommended spike outcome:** **Proceed to validation, with a conditional feasibility finding.** Do **not** approve an unqualified full-fidelity Perforce-to-GHEC-EMU migration commitment.
+
+This report answers all **30** ticket questions and identifies phase assessments, limitations with impact/evidence/next action, unresolved capabilities, a recommended approach, risks, and candidate backlog items. It does **not** satisfy the ticket's final **Product Owner review** requirement by itself; that review must be recorded separately.
+
+The Product Owner should explicitly approve or reject four boundaries before development planning: **(1)** acceptable loss or separate retention of Perforce-only metadata, **(2)** required binary/LFS coverage, **(3)** treatment of historical users without an EMU match, and **(4)** whether a Perforce write-freeze is acceptable. Without those decisions and representative validation, “complete migration” remains an unsupported claim.
