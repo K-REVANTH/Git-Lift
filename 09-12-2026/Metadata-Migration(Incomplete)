@@ -1,0 +1,787 @@
+# Perforce Helix Core → GHEC EMU Migration Feasibility Report
+
+**Ticket context:** Investigate feasibility of migrating Perforce Helix Core to GitHub Enterprise Cloud with Enterprise Managed Users (GHEC EMU) for GitLift.
+**Status:** Research-only draft for Product Owner review.
+
+> **Evidence basis:** This draft is based on documented Perforce Helix Core and GitHub behavior as I understand it. I could not browse or verify live documentation during drafting. Every "Supported" or "Feasible" finding must be confirmed against the cited official documents and, where applicable, a validated proof of concept in a follow-up spike. Items I could not confirm are marked **❓ Requires Further Validation**.
+
+---
+
+## 1. Executive Summary
+
+**Overall verdict: Conditionally Feasible.**
+
+Perforce Helix Core content and history can be migrated to GHEC EMU, but not as a simple metadata copy. The migration is a **history conversion** from a changelist-based, server-authoritative system to a commit-based, distributed system. Several Perforce concepts have no native GHEC equivalent and require transformation, external archival, or explicit acceptance of loss.
+
+| Migration Area | Verdict | Key Reason |
+|---|---|---|
+| Discovery | Conditionally Feasible | Core metadata is queryable via `p4` commands. Scale and stream-depot coverage need validation. |
+| User Mapping | Conditionally Feasible | Mapping depends on Perforce identities matching IdP-provisioned EMU emails. Unmapped users keep text attribution only. |
+| Initial Migration (content and history) | Conditionally Feasible | Files and changelists convert to commits with high fidelity. Labels, streams, and binaries need specific handling. |
+| Delta Migration | Conditionally Feasible | Incremental import is possible, but only with a state store, idempotency checks, and a write freeze at cutover. |
+| Validation | Conditionally Feasible | Automated comparison is achievable. Expected transformation differences must be codified in advance. |
+| Cutover | Conditionally Feasible | Requires a write freeze, final delta sync, and governance checks. Rollback is limited once developers write to GHEC. |
+| Jobs, Swarm, Protections, Triggers | Mostly Unsupported as native objects | These require transformation to Issues, PRs, rulesets, Actions, or external systems. |
+| Shelved Changes | Conditionally Feasible | Can be exported and converted to branches or draft PRs. Shelves that are not converted are lost on cutover. |
+| Obliterated and Archived History | Unsupported | Permanently removed data cannot be recovered. |
+| Runtime and Audit Records | Unsupported | Server audit logs, trigger execution logs, and Swarm activity history are not portable. |
+
+**Top 5 risks:**
+1. **Identity attribution failure.** If Perforce user emails do not match IdP emails for EMU users, commits will not link to EMU accounts.
+2. **Stream and branch semantics.** Stream inheritance and promotion have no Git equivalent. Branch mapping errors will corrupt history relationships.
+3. **Large binary and LFS scale.** Perforce depots often hold very large binaries. GitHub's file-size limits and LFS quotas may block migration without pre-planning.
+4. **Delta drift.** Any Perforce submit after the initial import that is not captured will be lost at cutover.
+5. **Access model gap.** Perforce protections are path-level. GitHub permissions are repository-level. Path-level restrictions cannot be recreated natively.
+
+---
+
+## 2. Source SCM Assessment: Perforce Helix Core
+
+### 2.1 Architecture Summary
+
+| Concept | Description | Migration Relevance |
+|---|---|---|
+| **Server** | Central, authoritative store. All submits, locks, and permissions are enforced server-side. | No direct target equivalent. Server state is not migrated. |
+| **Depot** | Top-level versioned namespace. Types include local, stream, remote, graph, archive, and unload. | Depot type determines discovery and branching approach. Stream and graph depots need separate analysis. |
+| **Depot path** (`//depot/project/...`) | Logical file namespace. | Primary basis for repository decomposition. |
+| **Changelist** | Atomic, globally numbered unit of submission. Records user, client, timestamp, description, files, and job links. | Converts to a commit. Not 1:1 with commits (see Section 4.C). |
+| **Stream** | Branch-like hierarchy (mainline, development, release, task, virtual) with inheritance and promotion (copy-up, merge-down). | Requires explicit branch mapping. Inheritance has no Git equivalent. |
+| **Workspace (client)** | Local view mapping from depot paths to disk. | Client-side. Used only to decompose depots. Not migrated. |
+| **Label** | Named snapshot of file revisions. | Maps to tags only when a label corresponds to a single commit (see Section 4.C). |
+| **Shelved changelist** | Server-stored, unsubmitted changes. | Exportable. Converts to branch or draft PR. |
+| **Job** | Built-in work item with custom fields. Linked to changelists via fixes. | Migrates as Issues with transformation. |
+| **Swarm review** | Code review layer on changelists with votes and comments. | Migrates as PRs with partial fidelity. |
+| **Protections table** (`p4 protect`) | Path-level access control by user, group, and host. | Path-level granularity is lost. |
+| **Triggers** | Server-side scripts on submit and change events. | Require redesign as Actions, rulesets, or external hooks. |
+| **Typemap / filetypes** (`+l`, `+x`, `+k`, `+w`, `+S`) | Storage and behavior attributes per file. | Partial mapping to `.gitattributes`, LFS, file modes, and LFS locking. |
+
+### 2.2 Source Environment Assessment (Open)
+
+The following inputs are needed before the feasibility assessment can be finalized. Until they are provided, related findings are marked **❓ Requires Further Validation**.
+
+| Input | Why It Matters | Status |
+|---|---|---|
+| Depot types in use (local, stream, graph, remote) | Determines discovery and branch-detection approach | ❓ Open |
+| Total changelist count and history depth | Drives import time and tool selection | ❓ Open |
+| Total depot size and largest binary files | Drives LFS planning and GitHub size limits | ❓ Open |
+| Number of active users, inactive users, and deleted users | Drives identity mapping effort | ❓ Open |
+| Use of Swarm (yes or no) | Determines review migration scope | ❓ Open |
+| Use of Jobs and fix links (volume) | Determines defect-tracking migration scope | ❓ Open |
+| Use of Helix4Git or Git Fusion | Changes whether Git-native content already exists | ❓ Open |
+| Protections complexity (path-level rules count) | Determines access-model gap size | ❓ Open |
+| Trigger inventory | Determines automation rewrite scope | ❓ Open |
+
+---
+
+## 3. Investigation Findings by Phase
+
+Status key:
+- **✅ Supported:** Documented capability with a clear path.
+- **🟨 Conditionally Feasible:** Achievable under stated conditions.
+- **❌ Unsupported:** No feasible path on GHEC EMU without loss.
+- **❓ Requires Further Validation:** Evidence is insufficient to classify.
+
+### 3.1 A. Discovery (4 Questions)
+
+**A1. How are repositories, depots, streams, and branches organized in Perforce Helix Core?**
+
+- Perforce organizes content into depots, which contain paths. Stream depots add a stream hierarchy (mainline, development, release, task, virtual) with explicit parent-child relationships and flow rules.
+- Classic (non-stream) depots use path conventions and branch specs (`p4 branch`) to represent branches. These are conventions, not enforced structures.
+- Discovery commands include `p4 depots`, `p4 streams`, `p4 branches`, `p4 branch -o`, and `p4 stream -o`.
+
+**Status: 🟨 Conditionally Feasible.** Classic depots are straightforward to enumerate. Stream depots require stream-graph traversal. Graph depots (Git-style storage inside Perforce) require separate validation.
+
+**A2. What source information can be discovered, including file history, changelists, users, permissions, and metadata?**
+
+| Metadata | Discovery Method (documented commands) | Status |
+|---|---|---|
+| Changelists (number, user, client, date, description) | `p4 changes -s submitted`, `p4 describe` | ✅ Supported |
+| File revisions and history | `p4 filelog`, `p4 print` | ✅ Supported |
+| File types and attributes | `p4 fstat`, typemap | ✅ Supported |
+| Branch and integration history | `p4 integrated`, `p4 integrate` records, `p4 filelog` | 🟨 Conditionally Feasible (parsing required) |
+| Users (name, email, full name, type) | `p4 users`, `p4 user -o` | ✅ Supported |
+| Groups and membership | `p4 groups`, `p4 group -o` | ✅ Supported |
+| Permissions | `p4 protects` | ✅ Supported for discovery. Mapping to target is ❌ Unsupported at path level. |
+| Labels | `p4 labels`, `p4 label -o`, `p4 files @label` | ✅ Supported |
+| Jobs | `p4 jobs`, `p4 job -o`, `p4 fixes` | ✅ Supported |
+| Swarm reviews | Swarm REST API | ❓ Requires Further Validation (depends on Swarm version and access) |
+| Shelved changes | `p4 describe -S`, `p4 shelved` (or equivalent) | ✅ Supported |
+| Triggers | `p4 triggers -o` | ✅ Supported for discovery |
+| Attributes (`p4 attribute`) | `p4 fstat -Oa` or equivalent | ❓ Requires Further Validation (coverage depends on attribute usage) |
+| Server audit and activity logs | Server log files (`p4d` logs) | ❓ Requires Further Validation (retention depends on server configuration) |
+
+**Status: ✅ Supported** for most core metadata. Items marked above require validation.
+
+**A3. How can Perforce depots or streams be mapped to GitHub repositories and branches?**
+
+Recommended mapping:
+
+| Perforce Construct | Proposed GHEC Construct | Notes |
+|---|---|---|
+| Depot (one per project) | One GHEC repository | Preferred for small to medium depots |
+| Depot path subtree (`//depot/projectA`) | One GHEC repository per subtree | Requires decomposition plan. Cross-subtree changelists must be split or handled by monorepo strategy. |
+| Mainline stream | `main` (default branch) | Direct mapping |
+| Development / release streams | Named branches (`dev/…`, `release/…`) | Naming convention required |
+| Task streams | Feature branches | Merge semantics differ (see A3 note) |
+| Virtual streams | ❌ Unsupported as native objects | Must be flattened to branch content |
+| Classic branch spec | Named branch | Direct mapping if branch spec is current |
+
+**Note on cross-subtree changelists:** A single changelist that modifies files in two repositories cannot map to one commit in two repositories. This requires a documented split strategy.
+
+**Status: 🟨 Conditionally Feasible.** The mapping is achievable but requires a decomposition decision before any data movement.
+
+**A4. What limitations exist when discovering large Perforce environments?**
+
+- Large `p4 fstat` and `p4 filelog` queries can be slow and memory-intensive on large depots.
+- Server query limits (`MaxResults`, `MaxScanRows`) may truncate results. These are set in the protections table or server configuration and must be checked.
+- Concurrent discovery on a production server can affect performance. Discovery should use a replica or a dedicated read-only server where possible.
+- Stream graphs with many virtual or task streams increase traversal complexity.
+
+**Status: 🟨 Conditionally Feasible.** Requires performance testing against the actual depot size.
+
+---
+
+### 3.2 B. User Mapping (4 Questions)
+
+**B1. How are users and historical contributors represented in Perforce?**
+
+- Changelists record a user ID (`user`) and a client workspace (`client`). Both are strings.
+- User records (`p4 user -o`) contain: user ID, email, full name, and type.
+- Historical contributors may have deleted accounts. Their user ID still appears in historical changelists as text. The server does not enforce referential integrity.
+- Workspace names (client) may encode machine or personal names and are not required to match user IDs.
+
+**Status: ✅ Supported** for discovery.
+
+**B2. How can Perforce users be mapped to GitHub Enterprise Managed Users?**
+
+EMU constraints relevant to mapping:
+- EMU users are provisioned through the enterprise's identity provider (IdP) via SCIM. Users cannot self-register.
+- EMU usernames follow a shortcode-suffixed pattern (verify current format in GitHub documentation).
+- Commit attribution to a GitHub user depends on the commit author email matching a verified email on that user's account. For EMU, this email is normally the IdP-provisioned email.
+
+Recommended mapping chain:
+
+```
+Perforce user ID → Perforce email → IdP identity (by email or attribute) → EMU login
+```
+
+Mapping rules:
+- Primary match: Perforce email to IdP email (exact, case-insensitive).
+- Secondary match: Perforce user ID to IdP username or alias (with explicit approval).
+- Unmatched: Route to an exception list for manual decision.
+
+**Status: 🟨 Conditionally Feasible.** Depends on the quality of Perforce email data and IdP coverage. Mapping must be completed before import.
+
+**B3. Can historical authorship and contribution information be preserved?**
+
+- **Author and committer name/email:** Preserved in commit objects via the converter. Author date can be set from the Perforce submit timestamp.
+- **Attribution to a GitHub user profile:** Only if the email matches an EMU account (see B2).
+- **Changelist number:** Preserved as a commit message trailer or metadata line. Example: `[git-p4: depot-paths = "//depot/project/": change = 12345]` (format used by git-p4; the tool used determines the exact format).
+- **Review and job contributors:** Preserved as text in PR or Issue bodies. Not as native GitHub user references unless mapped.
+
+**Status: 🟨 Conditionally Feasible.** Author and timestamp preservation is supported in Git. Profile-level attribution depends on identity mapping.
+
+**B4. What happens to historical contributions belonging to unmapped, inactive, or deleted users?**
+
+| Scenario | Outcome on GHEC EMU | Status |
+|---|---|---|
+| Active user, mapped to EMU | Commits linked to EMU user | ✅ Supported |
+| Active user, not mapped | Commits retain name and email as text. Shown as unlinked author. | 🟨 Conditionally Feasible (accepted loss of linkage) |
+| Inactive user (account exists, not active) | Same as unmapped, unless the IdP account is retained | 🟨 Conditionally Feasible |
+| Deleted user (no Perforce account) | Name and email from changelist metadata only. Often incomplete. | 🟨 Conditionally Feasible (author data may be partial) |
+| Former employee with no IdP record | Cannot be linked to an EMU account. Attribution is text-only. | 🟨 Conditionally Feasible |
+| Contributor from outside the enterprise | Cannot hold an EMU account. Attribution is text-only. | 🟨 Conditionally Feasible |
+
+**Key constraint:** EMU users cannot contribute to repositories outside the enterprise. Historical contributors who are not EMU members will not appear as contributors in GitHub's contributor graph. Verify this behavior in current GitHub documentation.
+
+**Status: 🟨 Conditionally Feasible.** Historical content is preserved. Native attribution is not guaranteed for non-EMU contributors.
+
+---
+
+### 3.3 C. Initial Migration (5 Questions)
+
+**C1. What approaches are available to migrate Perforce source content and history to GHEC?**
+
+| Approach | Description | Assessment |
+|---|---|---|
+| **git-p4** (Git's built-in Perforce bridge) | Imports changelists into Git. Supports classic depots, branch detection, and label import (`--import-labels`). | 🟨 Widely used. Limited scale and stream support. Requires validation. |
+| **p4-fast-export** (community tool) | Exports changelists to Git fast-import format. Faster than git-p4 for large history. | 🟨 Requires validation for streams, LFS, and metadata coverage. |
+| **Helix4Git** (Perforce product) | Exposes Helix Core as a Git server. Allows Git clients to work against Perforce. | 🟨 Coexistence or transition option. Does not directly produce GitHub-native history. Support status must be confirmed. |
+| **Git Fusion** (legacy Perforce product) | Earlier Git gateway for Helix Core. | ❓ Likely superseded by Helix4Git. Support status must be confirmed. Not recommended for new work. |
+| **Custom converter (GitLift-built)** | Reads `p4` output and builds Git objects via fast-import. | 🟨 Maximum control. Highest build effort. Recommended if GitLift requires a repeatable, auditable pipeline. |
+| **Direct push from `p4` workspace** | Manual sync to disk, then `git add` and commit | ❌ Unsupported for history. Loses changelist-level fidelity. |
+| **GitHub Enterprise Importer (GEI)** | GitHub's migration tool | ❌ Not a Perforce source. GEI supports other source platforms only (verify current list). |
+
+**Status: 🟨 Conditionally Feasible.** Multiple paths exist, but none is a fully supported, end-to-end GitHub product for Perforce. The choice of tooling is a decision for implementation, outside this spike.
+
+**C2. Can complete changelist history, branches, tags or labels, and file revisions be preserved?**
+
+| Item | Preservation Outcome | Status |
+|---|---|---|
+| Complete changelist history (per depot path) | Each submitted changelist becomes one commit on the relevant branch. Ordering is preserved. | 🟨 Conditionally Feasible |
+| Branches (classic and stream mainline/dev/release) | Mapped to Git branches. Branch point relationships must be reconstructed from integration records. | 🟨 Conditionally Feasible |
+| Task streams and virtual streams | Task streams become feature branches. Virtual streams cannot be mapped as objects. | 🟨 (task) / ❌ (virtual) |
+| File revisions | Preserved as content in each commit. Full per-file revision numbers are not preserved as Git metadata. | 🟨 Conditionally Feasible |
+| Labels | Import as tags only if a label corresponds to a single commit state. Labels spanning multiple changelists cannot be represented exactly. | 🟨 (single-changelist labels) / ❌ (multi-changelist labels as exact snapshots) |
+| Label as snapshot | Git tags are commit pointers. Exact equivalence requires that label content matches a commit tree. | ❓ Requires Further Validation (per-label check needed) |
+| Changelist number | Preserved as trailer or message metadata. Not a native Git field. | ✅ Supported (as metadata) |
+| Deleted files and their history | Preserved in history as deletions. | ✅ Supported |
+| Obliterated files and history | Not recoverable. | ❌ Unsupported |
+| Archived depot content | Must be restored before import if in scope. | ❓ Requires Further Validation |
+
+**C3. How are Perforce-specific metadata and relationships represented in GitHub?**
+
+| Perforce Metadata | GitHub Representation | Status |
+|---|---|---|
+| Changelist number | Commit trailer or message line | ✅ Supported (as text) |
+| Changelist description | Commit message | ✅ Supported |
+| Submit user and client | Commit author (mapped); client as trailer | 🟨 (mapping-dependent) |
+| Submit timestamp | Commit author/committer date | ✅ Supported |
+| Job links (`p4 fixes`) | Commit trailer (`Fixes: JOB-123`) plus Issue reference | 🟨 Conditionally Feasible |
+| Job content | GitHub Issue (title, body, state, labels) | 🟨 Conditionally Feasible (field transformation) |
+| Swarm review | Pull request with comments and review states | 🟨 Conditionally Feasible (partial) |
+| Swarm votes | PR reviews | 🟨 Conditionally Feasible |
+| Stream metadata | Branch naming and documented branch-flow policy | 🟨 Conditionally Feasible (semantics lost) |
+| Stream inheritance and flow rules | ❌ No native equivalent. Must be documented and enforced through process or rulesets. | ❌ Unsupported (as native behavior) |
+| Protections | Repo permissions, teams, and rulesets | 🟨 (repo-level) / ❌ (path-level) |
+| Typemap (`+l`) | LFS file locking (`git lfs lock`) | 🟨 Conditionally Feasible |
+| Typemap (`+x`) | Git file mode (executable bit) | ✅ Supported |
+| Typemap (`+k` keyword expansion) | ❌ No native keyword expansion in Git | ❌ Unsupported (expansion lost; see Section 4.E) |
+| Typemap (`+w`, `+S`) | Git attributes and LFS storage configuration | 🟨 Conditionally Feasible |
+| Attributes (`p4 attribute`) | Sidecar metadata file or LFS pointer metadata | ❓ Requires Further Validation |
+| Triggers | Actions workflows, rulesets, or webhooks | 🟨 (redesign required) |
+
+**C4. What limitations exist for large repositories, binary files, and Git LFS?**
+
+| Limitation | Detail | Impact | Status |
+|---|---|---|---|
+| **Per-file size limit on standard Git push** | GitHub rejects individual files above a documented threshold (100 MiB at last verification). | Large binaries must be routed to LFS. | 🟨 Conditionally Feasible (LFS required) |
+| **LFS storage and bandwidth quotas** | Storage and bandwidth are metered by plan. Quotas must be verified for EMU enterprise. | Large depots may exceed included quota. | ❓ Requires Further Validation (quota per enterprise plan) |
+| **Per-file LFS maximum** | Verify current per-file LFS limit. | Very large binaries may exceed it. | ❓ Requires Further Validation |
+| **Repository size guidance** | GitHub recommends repositories stay well below multi-GB size. Very large repos may hit performance limits. | Affects single-repo decomposition decisions. | 🟨 Conditionally Feasible |
+| **History rewrite for large files** | Large files already committed in history cannot be removed without rewrite. | Migrating history with large binaries requires routing to LFS during conversion, not after. | 🟨 Conditionally Feasible |
+| **Perforce binary storage model** | Perforce stores binary revisions in full. Git LFS stores pointers and objects by SHA-256. | Storage size may change. Not a loss, but must be measured. | ✅ Supported (measurement needed) |
+| **LFS migration of history** | Requires `git lfs migrate import` or equivalent during conversion, based on file-type patterns. | Must be planned per typemap. | 🟨 Conditionally Feasible |
+
+**Key conversion rule:** Binary file types identified in the typemap (`binary`, `+S`, etc.) should be routed to LFS during conversion, not after, to avoid large objects entering Git history.
+
+**C5. Which Perforce assets cannot be migrated or require transformation?**
+
+| Asset | Classification | Reason |
+|---|---|---|
+| Changelists (content and history) | 🟨 Transform | Commit conversion required |
+| Streams (mainline, dev, release, task) | 🟨 Transform | Branch mapping required |
+| Virtual streams | ❌ Cannot migrate as object | No Git equivalent |
+| Labels (single-changelist) | 🟨 Transform | Tag creation |
+| Labels (multi-changelist snapshots) | ❓ Requires Further Validation | Exactness not guaranteed |
+| Jobs | 🟨 Transform | Issue conversion |
+| Job custom field specs | 🟨 Transform | Issue template or label mapping |
+| Swarm reviews | 🟨 Transform | PR conversion (partial) |
+| Shelved changelists | 🟨 Transform | Branch or draft PR |
+| Protections (path-level) | ❌ Cannot migrate natively | Path-level access not supported |
+| Protections (repo-level) | 🟨 Transform | Team and repo permissions |
+| Groups | 🟨 Transform | Team mapping |
+| Triggers | ❌ Cannot migrate natively | Redesign required |
+| Workspaces (clients) | ❌ Not migrated | Client-side state |
+| Counters and server configuration | ❌ Not migrated | Server-side state |
+| Obliterated content | ❌ Cannot migrate | Permanently removed |
+| Server audit logs | ❌ Cannot migrate | Not portable (archive separately) |
+| Attributes (`p4 attribute`) | ❓ Requires Further Validation | Usage pattern unknown |
+| Keyword expansion (`$Id$`, `$Change$`) | ❌ Cannot reproduce | Not native to Git |
+| Encrypted or restricted content | ❓ Requires Further Validation | Depends on depot configuration |
+
+---
+
+### 3.4 D. Delta Migration (4 Questions)
+
+**D1. Can changes made in Perforce after initial migration be identified and migrated?**
+
+- Yes. Incremental import is supported by git-p4-style tooling. The converter tracks the last imported changelist per branch and imports only newer changelists.
+- Incremental import works for classic depots with stable branch specs. Stream depots and renamed or restructured branches require validation.
+
+**Status: 🟨 Conditionally Feasible.**
+
+**D2. How can newly added, modified, deleted, and renamed files be accounted for?**
+
+| Change Type | Perforce Representation | Git Representation After Import | Status |
+|---|---|---|---|
+| Added | `add` action in changelist | New file in commit | ✅ Supported |
+| Modified | `edit` action | Changed blob in commit | ✅ Supported |
+| Deleted | `delete` action | File removed in commit | ✅ Supported |
+| Renamed or moved | `move/add` and `move/delete` pair (or integration record) | Git detects rename by content similarity, not by record. May show as delete + add. | 🟨 Conditionally Feasible (rename history depends on similarity) |
+| Branched (integrated copy) | `branch` integration record | New file in target branch with same content. Git does not record the copy relationship natively. | 🟨 Conditionally Feasible |
+| Merged (integration) | `merge` or `copy` integration record | Commit with two parents if the converter reconstructs merge parentage | 🟨 Conditionally Feasible (merge parentage must be reconstructed) |
+
+**Critical note on merge parentage:** Perforce integration records describe merges, but a Git merge commit requires correct parent commits. If the converter does not reconstruct merge parents, the branch graph in GitHub will differ from Perforce's integration graph. This is a major validation point (see Section 4.E).
+
+**D3. Can subsequent changes preserve their original history and contributor information?**
+
+- Original changelist number, author, and timestamp can be preserved for each delta changelist, using the same mechanism as initial import.
+- Identity mapping (B2) must be applied to delta authors too. New users appearing in deltas require mapping updates.
+
+**Status: 🟨 Conditionally Feasible.**
+
+**D4. What limitations or risks exist around duplicate changes, conflicting updates, and repeated delta migrations?**
+
+| Risk | Description | Mitigation |
+|---|---|---|
+| **Duplicate import** | Re-running a delta import may create duplicate commits | Idempotency check: track imported changelist numbers per branch in a state store. Skip already-imported changelists. |
+| **Partial import failure** | Import stops mid-changelist | Atomic per-changelist commit with rollback. Resume from last successful changelist. |
+| **Changelist reordering** | Perforce changelist numbers are global and monotonic, but submit order can differ from number order in edge cases | Import by changelist number, not wall-clock time. Verify submit order during validation. |
+| **Concurrent development on GHEC during delta** | Developers commit to GHEC before cutover, creating divergent history | Prohibit writes to GHEC until cutover. Or use a documented two-way sync (not recommended; see Section 6). |
+| **Shelved changes becoming stale** | Shelves may be submitted or deleted between import rounds | Re-export shelves at cutover. |
+| **Label drift** | Labels updated after initial import | Re-export labels in each delta round. |
+| **Job updates** | Job field changes after import | Re-sync jobs in each delta round, with last-updated markers. |
+| **Permission changes** | Protections changed in Perforce during migration | Re-export protections and recompute GHEC permissions before cutover. |
+
+**Status: 🟨 Conditionally Feasible.** Repeated delta migration is feasible only with a state store and idempotent design.
+
+---
+
+### 3.5 E. Migration Validation (4 Questions)
+
+**E1. How can source and target content be compared to establish migration completeness?**
+
+Recommended validation layers:
+
+| Layer | Method | Output |
+|---|---|---|
+| **Changelist count** | Count submitted changelists per depot path vs. commits per branch (minus excluded changes) | Pass or fail per branch |
+| **Per-changelist file set** | `p4 files @change` vs. files changed in mapped commit (`git show --name-status`) | Mismatch report |
+| **Per-file content hash** | Perforce file MD5 (from `p4 fstat`) vs. computed MD5 of Git blob content | Mismatch report |
+| **Tip snapshot** | `p4 sync` of head revision vs. `git checkout` of head commit, byte-compared | Pass or fail per repo |
+| **Branch graph** | Perforce integration graph vs. Git merge graph | Structural diff |
+| **Tag and label mapping** | Each label vs. mapped tag, with file-set comparison | Pass or fail per label |
+| **Job linkage** | `p4 fixes` vs. commit trailers and Issue references | Link count match |
+| **Author mapping** | Perforce user vs. Git author mapped to EMU login | Mapping coverage report |
+
+**Status: ✅ Supported** in principle. Implementation is required.
+
+**E2. Can file revisions, branches, history, and contributor information be validated?**
+
+| Item | Validation Method | Status |
+|---|---|---|
+| File revisions | Per-changelist content comparison | ✅ Supported |
+| Branches | Branch head comparison and graph comparison | 🟨 Conditionally Feasible (graph comparison is complex) |
+| History | Changelist-to-commit count and order check | ✅ Supported |
+| Contributor information | Author mapping coverage and email verification | 🟨 Conditionally Feasible (depends on IdP data) |
+| Binary file content | Hash comparison of LFS objects (SHA-256 pointer vs. computed file hash) | 🟨 Conditionally Feasible (hash algorithms differ) |
+
+**E3. How can expected differences caused by Perforce-to-Git transformation be identified?**
+
+Expected differences must be documented before validation runs, so that validation distinguishes them from failures.
+
+| Expected Difference | Cause | Detection | Acceptance Rule |
+|---|---|---|---|
+| **Commit SHAs differ from any Perforce identifier** | Git object model | Not applicable (no Perforce SHA exists) | Accepted |
+| **Keyword expansion differences** (`$Id$`, `$Change$`, `$Header$`) | Perforce expands keywords on sync. Git does not. | Diff on files with `+k` typemap | Accepted if documented per file. Content will differ from Perforce's expanded view. |
+| **Line-ending differences** | Perforce `+w` / text handling vs. Git `core.autocrlf` | Byte comparison of text files | Accepted only if conversion rule is documented |
+| **LFS pointer files differ from binary content** | LFS stores pointers in Git | Compare resolved LFS object content, not pointer | Accepted if resolved content matches |
+| **Merge commits not present in Perforce** | Git merges are explicit, Perforce integrations may not map 1:1 | Graph comparison | Accepted only if merge parentage reconstruction is documented |
+| **Changelists with no content change** | Some Perforce changelists may contain metadata-only changes | Empty-commit detection | Accepted if documented (empty commit or skipped) |
+| **Deleted and re-added files** | Git rename detection differs from Perforce move records | File history comparison | Accepted if documented |
+| **Timestamps** | Git author vs. committer dates may differ | Date field comparison | Accepted if author date equals Perforce submit date |
+| **Excluded paths** | Some depot paths excluded by decomposition | Path inventory | Accepted only if listed in migration scope |
+
+**E4. What evidence is required to distinguish successful migration, accepted differences, and migration failures?**
+
+| Classification | Required Evidence |
+|---|---|
+| **Successful migration** | Matching changelist counts, matching per-changelist file sets, matching tip snapshot, matching label and tag mapping, documented author mapping |
+| **Accepted difference** | Entry in an approved difference register with: category, affected items, cause, rule applied, approver, and date |
+| **Migration failure** | Any mismatch not in the difference register, or any mismatch in content, count, or ordering |
+| **Unverified** | Any item for which validation was not run or evidence is missing |
+
+**Evidence package for approval:**
+- Validation run logs with timestamps
+- Difference register (signed off)
+- Author mapping report with unmapped list
+- Hash comparison report
+- Sample manual spot checks (random changelists, labels, and shelves)
+
+---
+
+### 3.6 F. Cutover (4 Questions)
+
+**F1. What prerequisites must be satisfied before moving development activity from Perforce to GHEC EMU?**
+
+| Prerequisite | Description | Status |
+|---|---|---|
+| Decomposition plan approved | Depot-to-repo mapping signed off | Required |
+| Identity mapping complete | All active users mapped or excepted | Required |
+| EMU enterprise and org provisioned | Org structure, SSO, SCIM, and teams configured | Required |
+| Repository permissions designed | Teams and repo roles mapped from protections | Required |
+| Branch protections or rulesets configured | Equivalent to Perforce protections where possible | Required |
+| LFS quota provisioned | Storage and bandwidth confirmed | Required |
+| CI/CD replacement ready | Actions workflows built and tested for critical pipelines | Required |
+| Trigger replacements ready | Triggers inventoried and replaced or retired | Required |
+| Developer onboarding | Git training and workflow documentation | Required |
+| Validation sign-off | Section E evidence package approved | Required |
+| Rollback plan approved | See F4 | Required |
+
+**F2. How can final source changes be accounted for during cutover?**
+
+Recommended approach: **write freeze with final delta.**
+
+| Step | Action |
+|---|---|
+| 1 | Announce freeze window |
+| 2 | Revoke write access in Perforce (update protections to read-only for affected paths, or lock client access per policy) |
+| 3 | Confirm no pending shelves are needed, or export them |
+| 4 | Run final delta import up to the last submitted changelist at freeze time |
+| 5 | Run full validation for the delta range |
+| 6 | Confirm final changelist number matches the last imported changelist |
+| 7 | Enable GHEC write access |
+| 8 | Update CI/CD, webhooks, and integrations to point to GHEC |
+| 9 | Keep Perforce read-only |
+
+**Status: 🟨 Conditionally Feasible.** Depends on freeze length and delta size.
+
+**F3. What repository, user-access, and governance checks are required before cutover approval?**
+
+| Check | Method | Status |
+|---|---|---|
+| Repo inventory matches approved scope | Compare decomposition plan to GHEC repos | Required |
+| All active users have EMU accounts or documented exceptions | Identity report | Required |
+| Permissions match intended access | Permission audit: GHEC teams vs. approved matrix | Required |
+| Protections gap accepted | Signed acceptance of path-level loss | Required |
+| Branch protections active on default and release branches | Rules audit | Required |
+| Secret scanning and push protection enabled (if GHAS) | Security settings audit | Required |
+| Audit log streaming configured | Audit log check | Required |
+| Data retention and archival plan for Perforce | Archive plan approved | Required |
+| Legal and compliance review of historical data handling | Sign-off | Required |
+| Export-controlled or restricted content reviewed | Content review | ❓ Requires Further Validation |
+
+**F4. What risks, restrictions, and recovery considerations must be addressed before retiring Perforce as the active source?**
+
+| Risk | Recovery Consideration |
+|---|---|
+| Developer work lost during freeze | Shelves exported. Local workspaces reconciled before freeze. |
+| Post-cutover defects in migrated history | Keep Perforce read-only for an agreed retention period. |
+| Rollback after GHEC writes | Rollback to Perforce is not a clean reversal. Any GHEC commits after cutover must be re-submitted to Perforce manually or accepted as divergence. |
+| Loss of Perforce server | Server backup and archive before decommission. |
+| Loss of audit history | Archive server logs and Swarm data before decommission. |
+| License renewal for Perforce | Keep read-only license or archive as needed. |
+| Integration breakage | Inventory integrations and test before cutover. |
+| Regulatory retention | Retention requirements must be confirmed. |
+
+**Status: 🟨 Conditionally Feasible.** Rollback is partial. Cutover must be treated as one-way unless a documented reverse-sync exists.
+
+---
+
+### 3.7 G. Overall Feasibility (5 Questions)
+
+**G1. What migration approaches or existing solutions are available for Perforce to GHEC EMU?**
+
+| Option | Source Type | GHEC EMU Compatibility | Status |
+|---|---|---|---|
+| git-p4 + custom pipeline | Open source | Target-agnostic | 🟨 Conditionally Feasible |
+| p4-fast-export + custom pipeline | Open source | Target-agnostic | 🟨 Conditionally Feasible |
+| Helix4Git (coexistence) | Perforce product | Requires Helix4Git deployment; not a direct migration | 🟨 (transition option) |
+| Git Fusion | Perforce legacy product | Likely superseded | ❓ Requires Further Validation |
+| GitLift custom converter | GitLift-built | Full control | 🟨 Conditionally Feasible |
+| GEI | GitHub product | Does not support Perforce as source | ❌ Unsupported |
+| Commercial migration vendors | Third party | Verify EMU support and Perforce support | ❓ Requires Further Validation |
+
+**G2. Which capabilities are feasible, conditionally feasible, unsupported, or require further validation?**
+
+| Capability | Classification |
+|---|---|
+| Changelist history to commits | 🟨 Conditionally Feasible |
+| Classic depot branches | 🟨 Conditionally Feasible |
+| Stream mainline, dev, and release branches | 🟨 Conditionally Feasible |
+| Task streams as feature branches | 🟨 Conditionally Feasible |
+| Virtual streams | ❌ Unsupported |
+| Stream inheritance and promotion | ❌ Unsupported (native behavior) |
+| Labels (single changelist) | 🟨 Conditionally Feasible |
+| Labels (multi-changelist snapshots) | ❓ Requires Further Validation |
+| File content and revisions | ✅ Supported |
+| File modes (`+x`) | ✅ Supported |
+| Keyword expansion (`+k`) | ❌ Unsupported |
+| Exclusive checkout (`+l`) | 🟨 Conditionally Feasible (LFS locking) |
+| Binary files (LFS) | 🟨 Conditionally Feasible |
+| Author attribution (mapped EMU users) | 🟨 Conditionally Feasible |
+| Author attribution (unmapped and non-EMU) | 🟨 Conditionally Feasible (text-only) |
+| Jobs | 🟨 Conditionally Feasible (transformation) |
+| Job fix links | 🟨 Conditionally Feasible |
+| Swarm reviews | 🟨 Conditionally Feasible (partial) |
+| Shelved changes | 🟨 Conditionally Feasible |
+| Protections (repo-level) | 🟨 Conditionally Feasible |
+| Protections (path-level) | ❌ Unsupported |
+| Groups | 🟨 Conditionally Feasible |
+| Triggers | ❌ Unsupported (redesign required) |
+| Attributes (`p4 attribute`) | ❓ Requires Further Validation |
+| Obliterated history | ❌ Unsupported |
+| Server audit logs | ❌ Unsupported (archive only) |
+| Delta migration | 🟨 Conditionally Feasible |
+| Cutover with freeze | 🟨 Conditionally Feasible |
+| Rollback after cutover | ❌ Unsupported as clean reversal |
+
+**G3. What Perforce-specific gaps must GitLift address?**
+
+| Gap | Description |
+|---|---|
+| **Changelist-to-commit converter** | No existing GitLift capability. Core requirement. |
+| **Stream-to-branch mapper** | Requires stream graph traversal and documented branch flow policy. |
+| **Depot decomposition planner** | Cross-subtree changelist handling. |
+| **Typemap-to-LFS router** | Routes binary types to LFS during conversion. |
+| **Merge parentage reconstruction** | From integration records. |
+| **Label evaluator** | Determines whether a label is exactly representable as a tag. |
+| **Identity mapper for EMU** | Email-based primary match, IdP integration, exception workflow. |
+| **Idempotent delta engine** | State store, changelist tracking, resume logic. |
+| **Job-to-Issue transformer** | Field mapping and link creation. |
+| **Swarm-to-PR transformer** | Partial. Requires API access and scope validation. |
+| **Shelve exporter** | Branch or draft PR creation. |
+| **Protections analyzer** | Produces repo-level permission plan and path-level gap report. |
+| **Validation engine** | Changelist, file, hash, graph, and label comparison. |
+| **Difference register** | Structured record of accepted differences. |
+| **Cutover orchestrator** | Freeze, final sync, validation gate, and switch. |
+| **Evidence and audit report generator** | Approval package for cutover. |
+
+**G4. What dependencies and risks could affect migration completeness?**
+
+| Dependency or Risk | Impact | Likelihood (provisional) | Mitigation |
+|---|---|---|---|
+| Perforce email data quality | Identity mapping failure | High | Pre-migration data audit |
+| IdP coverage of historical users | Attribution loss | Medium to High | Exception process |
+| Stream complexity | Branch graph errors | Medium | Stream analysis before import |
+| Binary volume | LFS quota or storage overrun | Unknown | Size survey |
+| Depot size and changelist count | Import time and tool failure | Unknown | Performance test |
+| Label complexity | Tag errors | Medium | Label evaluation |
+| Swarm version and API availability | Review migration gaps | Unknown | Version check |
+| Trigger complexity | Automation gaps | Medium to High | Trigger inventory |
+| Developer behavior during delta | Divergence | High without freeze | Freeze policy |
+| Keyword expansion usage | Content differences | Unknown | Typemap audit |
+| Regulatory retention requirements | Archive obligations | Unknown | Legal review |
+| EMU constraints (external contributors) | Access gaps | Medium | Access design |
+| Git tool maturity for target scale | Failures or incomplete history | Unknown | PoC (follow-up) |
+
+**G5. What is the recommended migration approach and proposed implementation scope for GitLift?**
+
+**Recommended approach: Phased, repository-decomposed migration with a custom converter and a validated delta and cutover process.**
+
+**Phase 0: Pre-migration assessment (follow-up spike)**
+- Run the source inventory in Section 2.2.
+- Measure depot size, changelist count, binary volume, and user count.
+- Perform a PoC of the converter on one representative depot. This is a follow-up, not part of this spike.
+
+**Phase 1: Decomposition and identity**
+- Approve depot-to-repo mapping.
+- Build identity mapping table with email-based primary match.
+- Approve exception process for unmapped and non-EMU users.
+
+**Phase 2: Initial migration**
+- Convert changelists to commits per approved branch.
+- Route binaries to LFS.
+- Import labels where exact.
+- Import jobs as Issues. Import Swarm reviews as PRs where scope allows.
+- Export shelves as branches or draft PRs.
+
+**Phase 3: Delta synchronization**
+- Run repeated incremental imports with a state store.
+- Re-sync labels, jobs, shelves, and protections each round.
+
+**Phase 4: Validation**
+- Run validation layers in Section E.
+- Produce difference register and evidence package.
+
+**Phase 5: Governance and access setup**
+- Configure EMU org, teams, repository roles, rulesets, and security settings.
+- Document path-level access gap and its acceptance.
+
+**Phase 6: Cutover**
+- Freeze, final delta, validation gate, switch, and archive.
+
+**Phase 7: Post-cutover**
+- Keep Perforce read-only for agreed retention period.
+- Archive server logs, Swarm data, and audit records.
+- Decommission only after sign-off.
+
+**Scope boundary:** This recommendation does not commit GitLift to implementation. Implementation decisions remain outside this spike.
+
+---
+
+## 4. Metadata Preservation and Transformation Assessment
+
+| Metadata | Preservation Level | Notes |
+|---|---|---|
+| File content | High | Subject to keyword and line-ending rules |
+| File history (per file) | High | Via commit history |
+| Changelist history | High (as commits) | Changelist number preserved as trailer |
+| Submit timestamp | High | As author date |
+| Submit user (name and email) | High (as text) | Native link only if mapped to EMU |
+| Client workspace name | Low | Stored as trailer only if chosen |
+| Branch structure | Medium | Graph reconstructed; stream semantics lost |
+| Integration records | Medium | Merge parents reconstructed; copy relationships not native |
+| Labels | Low to Medium | Exact only for single-changelist labels |
+| Jobs | Medium | Transformed to Issues |
+| Job fixes | Medium | Commit trailers and references |
+| Swarm reviews | Medium (partial) | Validation required |
+| Shelves | Medium | Converted to branches or draft PRs |
+| Protections (repo-level) | Medium | Mapped to teams and rulesets |
+| Protections (path-level) | Low | Not preserved natively |
+| Groups | Medium | Mapped to teams |
+| Triggers | Low | Redesign required |
+| Typemap (`+l`) | Medium | LFS locks |
+| Typemap (`+x`) | High | File mode |
+| Typemap (`+k`) | Low | Expansion lost |
+| Attributes | Unknown | Requires validation |
+| Obliterated history | None | Not recoverable |
+| Audit logs | None | Archive only |
+
+---
+
+## 5. Supported and Unsupported Capabilities (Consolidated)
+
+### 5.1 Supported
+- File content and revision history
+- Changelist-to-commit history (as commits with changelist metadata)
+- Submit timestamps and author names (as Git author data)
+- File executable mode (`+x`)
+- Deleted file history
+- Repo-level permission mapping (teams and roles)
+
+### 5.2 Conditionally Feasible
+- Stream mainline, development, and release branches
+- Task streams as feature branches
+- Label import (single-changelist labels)
+- Binary files via Git LFS
+- Author attribution for mapped EMU users
+- Jobs and job fixes (as Issues and references)
+- Swarm reviews (partial)
+- Shelves (as branches or draft PRs)
+- Groups (as teams)
+- Delta migration with idempotent engine
+- Cutover with write freeze
+- Exclusive checkout (as LFS locks)
+
+### 5.3 Unsupported
+- Virtual streams
+- Stream inheritance and promotion semantics
+- Path-level protections
+- Keyword expansion (`+k`)
+- Triggers (native execution)
+- Obliterated history
+- Server audit logs and trigger execution history
+- Clean rollback after GHEC writes
+- Workspace (client) state
+- Server counters and configuration
+
+### 5.4 Requires Further Validation
+- Multi-changelist label snapshots
+- Attributes (`p4 attribute`)
+- Swarm API coverage for the installed version
+- Encrypted or restricted content
+- LFS quota and per-file limits for the target enterprise
+- Git tool performance at target depot scale
+- Commercial migration vendor support for Perforce to EMU
+- Graph depot and remote depot handling
+- Export control or restricted content handling
+- Legal retention requirements
+
+---
+
+## 6. Migration Risks and Limitations
+
+| # | Risk or Limitation | Impact | Likelihood | Severity | Next Action |
+|---|---|---|---|---|---|
+| R1 | Identity mapping failure | Attribution loss for historical commits | High | High | Email audit; IdP reconciliation |
+| R2 | Stream semantics lost | Branch-flow errors | High | High | Document stream policy; design branch flow |
+| R3 | Path-level access loss | Security exposure | High | High | Security review; accept or redesign |
+| R4 | Large binary and LFS overrun | Migration blocked or cost | Medium | High | Size survey; LFS quota plan |
+| R5 | Delta drift | Lost changes at cutover | High (without freeze) | High | Write freeze; final delta |
+| R6 | Merge graph mismatch | Structural history differences | Medium | Medium | Merge parent reconstruction; graph validation |
+| R7 | Label inexact mapping | Incorrect release tags | Medium | Medium | Label evaluation |
+| R8 | Keyword expansion difference | Content mismatch in validation | Medium | Low to Medium | Typemap audit; difference register |
+| R9 | Trigger loss | Automation gaps | High | High | Trigger inventory; replacement plan |
+| R10 | Swarm data gaps | Review history loss | Medium | Medium | API validation; archive |
+| R11 | Job field loss | Defect context loss | Medium | Medium | Field mapping; archive |
+| R12 | Shelved work lost | Developer work loss | Medium | High | Shelf inventory before freeze |
+| R13 | Audit history loss | Compliance gap | Medium | High | Archive plan |
+| R14 | Rollback limitations | Recovery difficulty | Medium | High | Rollback plan; read-only retention |
+| R15 | Scale and performance | Import failure or long downtime | Unknown | High | Performance PoC (follow-up) |
+| R16 | EMU external contributor restriction | Access gaps for historical or external contributors | Medium | Medium | Access design |
+| R17 | Tool maturity | Incomplete conversion | Medium | High | Tool validation PoC (follow-up) |
+| R18 | Obliterated content | Missing history | Unknown | Medium | Obliterate audit |
+
+---
+
+## 7. Recommended Migration Approach
+
+1. **Do not attempt a direct metadata copy.** Treat this as a history conversion with governance mapping.
+2. **Build a custom converter inside GitLift**, using an open-source bridge as a reference or component only after validation. Tool choice is an implementation decision.
+3. **Decompose depots before any import.** No data moves until the repo map is approved.
+4. **Route binaries to LFS during conversion**, based on typemap rules.
+5. **Build an EMU identity pipeline** with email-based matching and an exception process.
+6. **Use a state store for idempotent delta imports.**
+7. **Require a write freeze for cutover.** Do not support two-way sync in the initial scope.
+8. **Validate with layered checks and a difference register.** Do not declare success without evidence.
+9. **Archive Perforce data that cannot be migrated** (audit logs, obliterate records, Swarm data if not migrated, server configuration).
+10. **Treat path-level protections and triggers as redesign items**, not migration items.
+
+---
+
+## 8. GitLift Gaps and Proposed Backlog Items
+
+| # | Candidate Story | Purpose | Priority (provisional) |
+|---|---|---|---|
+| 1 | Perforce source connector (discovery) | Enumerate depots, streams, changelists, users, labels, jobs, protections | High |
+| 2 | Depot decomposition planner | Approved repo map with cross-subtree handling | High |
+| 3 | Stream-to-branch mapper | Branch mapping and flow policy documentation | High |
+| 4 | Changelist-to-commit converter | Core history conversion with changelist trailer | High |
+| 5 | Typemap-to-LFS router | Binary routing during conversion | High |
+| 6 | Merge parentage reconstruction | Integration-record-based merge parents | High |
+| 7 | Label evaluator and tag importer | Exactness check and tag creation | Medium |
+| 8 | EMU identity mapper | Email-based matching, IdP reconciliation, exceptions | High |
+| 9 | Idempotent delta engine | State store and resume logic | High |
+| 10 | Job-to-Issue transformer | Field mapping and fix linkage | Medium |
+| 11 | Swarm-to-PR transformer | Review migration (partial) | Medium |
+| 12 | Shelve exporter | Branch or draft PR creation | Medium |
+| 13 | Protections analyzer and permission planner | Repo-level plan and path-level gap report | High |
+| 14 | Validation engine | Count, file, hash, graph, label, and author checks | High |
+| 15 | Difference register and evidence generator | Approval package | High |
+| 16 | Cutover orchestrator | Freeze, final sync, gate, and switch | High |
+| 17 | Archive exporter | Audit, Swarm, and server metadata archival | Medium |
+| 18 | Trigger inventory and replacement guide | Automation redesign inputs | Medium |
+| 19 | Perforce-to-GHEC PoC (follow-up spike) | Validate tooling, scale, and assumptions | High (prerequisite) |
+| 20 | Perforce source inventory questionnaire | Collect Section 2.2 inputs | High (prerequisite) |
+
+---
+
+## 9. Open Questions for the Product Owner
+
+1. Which depot types are in use (classic, stream, graph, remote)?
+2. What is the approximate size: changelists, total depot size, and largest binaries?
+3. How many active, inactive, and deleted users are there, and what is the email data quality?
+4. Is Swarm in use, and which version?
+5. Is Helix4Git or Git Fusion already deployed?
+6. How heavily are Jobs used, and what custom fields exist?
+7. How many triggers exist, and what do they do?
+8. What is the required retention period for Perforce history and audit data?
+9. Is a write freeze acceptable for cutover, and what is the maximum acceptable window?
+10. Are there export-controlled or restricted depots in scope?
+11. Is a path-level access gap acceptable for security governance, or must it be redesigned?
+12. Which GHEC EMU enterprise plan and LFS quota are available?
+
+---
+
+## 10. Spike Completion Checklist
+
+| Definition of Done Item | Status |
+|---|---|
+| All 30 investigation questions have documented findings | ✅ Drafted (validation required for items marked ❓) |
+| Each migration area has a feasibility assessment | ✅ Drafted |
+| Supported, unsupported, and uncertain capabilities identified | ✅ Drafted |
+| Perforce-specific limitations documented | ✅ Drafted |
+| Risks and dependencies recorded | ✅ Drafted |
+| Recommended migration approach provided | ✅ Drafted |
+| GitLift gaps and candidate stories identified | ✅ Drafted |
+| Product Owner review | ⏳ Pending |
+| Evidence citations verified against current official documentation | ⏳ Pending |
+| Open questions in Section 9 answered | ⏳ Pending |
+
+**Note on evidence:** Before this report is finalized, each finding should be linked to the specific Perforce Helix Core documentation (command reference, depot types, streams, typemaps, protections, Swarm API, and Helix4Git) and GitHub documentation (EMU, Git LFS, file size limits, rulesets, Issues, and pull requests). Any finding that cannot be linked should be reclassified as **❓ Requires Further Validation**.
+
+---
+
+**Next step:** Confirm whether you want this report converted into the item-level 🟢 / 🟡 / 🔴 table format from the GitLab reference, or whether the ticket-based format above is the preferred deliverable. I can also draft the Section 9 questionnaire as a source inventory form.
